@@ -17,3 +17,7 @@ La repo è pubblica perché GitHub Pages lo richiede sul piano gratuito: contien
 
 - Settings > Pages: Deploy from a branch, `main`, `/ (root)`, custom domain `updates.acmestudio.ch`, Enforce HTTPS.
 - DNS di acmestudio.ch: `updates` CNAME `acme-studio-ch.github.io`.
+
+## Pagina iniziale
+
+`index.html` è la pagina che vede chi apre l'indirizzo nel browser. I file che usa (simbolo ACME, font Archivo con licenza OFL) sono in `assets/`. Nessuno script, nessuna risorsa esterna, `noindex`. Non elencare qui plugin, versioni o clienti.
