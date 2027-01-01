@@ -55,7 +55,7 @@ Se qualcosa non torna non installa nulla e mostra un avviso. Lo zip caricato a m
 | File | A cosa serve |
 |---|---|
 | `class-acme-firma.php` | verifica sul sito, identico in tutti i prodotti (`includes/` o `inc/`) |
-| `chiavi-firma.php` | modello dell'elenco di chiavi pubbliche |
+| `chiavi-firma.php` | elenco delle chiavi pubbliche, uguale in tutti i prodotti |
 | `firma.php` | firma durante il rilascio (`bin/firma.php`) |
 | `test-firma.php` | test (`tests/firma.php`) |
 | `genera-chiave.html` | crea la coppia di chiavi nel browser, senza connessioni |

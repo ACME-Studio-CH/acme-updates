@@ -11,4 +11,6 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-return array();
+return array(
+	'ox3v+jjWQVf2vvCwnun/uZPm+1w1BCnP0lXJprmPU6I=', // 2027-01
+);
