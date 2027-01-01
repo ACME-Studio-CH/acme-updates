@@ -41,6 +41,9 @@ Il server è pubblico, quindi i file sono cifrati (XSalsa20-Poly1305) e hanno no
 
 Limiti:
 
+- Chi avesse sia il token di pubblicazione sia una licenza revocata potrebbe annullare la revoca, rimettendo sul server i file vecchi. Non potrebbe far installare nulla. Token rubato: cambialo e lancia **Rinnova**.
+- Se la Action **Licenze** finisce in rosso, la revoca non è completa: rilanciala con **Rinnova**.
+- In una rete di siti WordPress serve una licenza sola; i prodotti vanno attivati per tutta la rete, altrimenti non si aggiornano.
 - Un sito revocato tiene la versione che ha già, e chi ha accesso ai suoi file può averne una copia. Perde i rilasci successivi.
 - Il codice non è legato al dominio: copiato su un altro sito, funziona finché non si revoca. Senza un server nostro l'uso doppio non si vede.
 - Un sito revocato può restare senza il correttivo di un difetto di sicurezza: se è di un cliente, avvisalo prima.

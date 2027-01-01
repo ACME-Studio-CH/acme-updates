@@ -270,16 +270,16 @@ if ( ! class_exists( 'ACME_Firma_V1', false ) ) {
 
 		/* ---------- Licenza del sito ---------- */
 
-		/** Pagina unica per tutti i prodotti ACME: la registra il primo che si carica. */
+		/** Pagina unica per tutti i prodotti ACME: la registra il primo che si carica. In una rete vale per tutti i siti e la vede solo chi gestisce la rete. */
 		private static function pagina_licenza() {
 			if ( has_filter( 'acme_licenza_pagina' ) ) {
 				return;
 			}
 			add_filter( 'acme_licenza_pagina', '__return_true' );
 			add_action(
-				is_multisite() ? 'network_admin_menu' : 'admin_menu',
+				'admin_menu',
 				function () {
-					add_submenu_page( is_multisite() ? 'settings.php' : 'options-general.php', 'Licenza ACME', 'Licenza ACME', self::permesso(), 'acme-licenza', array( __CLASS__, 'mostra_licenza' ) );
+					add_submenu_page( 'options-general.php', 'Licenza ACME', 'Licenza ACME', self::permesso(), 'acme-licenza', array( __CLASS__, 'mostra_licenza' ) );
 				}
 			);
 			add_action( 'admin_post_acme_licenza', array( __CLASS__, 'salva_licenza' ) );
@@ -292,7 +292,7 @@ if ( ! class_exists( 'ACME_Firma_V1', false ) ) {
 		}
 
 		private static function indirizzo_pagina( $esito = '' ) {
-			$url = is_multisite() ? network_admin_url( 'settings.php?page=acme-licenza' ) : admin_url( 'options-general.php?page=acme-licenza' );
+			$url = admin_url( 'options-general.php?page=acme-licenza' );
 			return '' === $esito ? $url : add_query_arg( 'esito', $esito, $url );
 		}
 

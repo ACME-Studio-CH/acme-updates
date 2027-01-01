@@ -5,14 +5,15 @@
  * Uso:
  *   php bin/riserva.php pubblica <cartella del prodotto> <file.zip> <info.json firmato> <cartella p> <indirizzo base>
  *   php bin/riserva.php licenza <crea|revoca|elenco> <registro.bin> <riepilogo.md>   (nome del sito in LICENZA_SITO)
- *   php bin/riserva.php canale <registro.bin> <cartella p> [nuovo]
+ *   php bin/riserva.php canale <registro.bin> <cartella p>
  *
  * Com'è fatto:
  *   chiavi.bin          buste da 72 byte, una per licenza attiva più riempitivi casuali: dentro c'è la chiave del canale
  *   <prodotto>/dati.bin dati firmati e chiave dello zip, cifrati con la chiave del canale
  *   <prodotto>/*.bin    lo zip, cifrato con una chiave casuale diversa a ogni rilascio
  *   registro.bin        elenco delle licenze, cifrato. Sta solo in una repo privata, mai sul server
- * Revocare una licenza = chiave del canale nuova, senza la busta di quel sito. Gli altri siti non si toccano.
+ * Ogni modifica alle licenze cambia la chiave del canale: senza la sua busta un sito revocato non legge più.
+ * Gli altri siti non si toccano. Vale anche per Crea, così una revoca interrotta a metà si completa da sola.
  *
  * Le chiavi di ACME Studio si ricavano da UPDATES_SIGNING_KEY con HKDF: non servono altri secret.
  * Durante un cambio di chiave il secret ha due righe e valgono tutte e due; il registro si scrive con l'ultima.
@@ -187,12 +188,12 @@ if ( 'pubblica' === $comando && 7 === $argc ) {
 	$maestre = riserva_maestre( 'acme-registro-licenze-v1' );
 	riserva_scrivi( $file, riserva_cifra( riserva_json( array_values( $licenze ) ), end( $maestre ) ) );
 	riserva_scrivi( $riepilogo, $testo );
-} elseif ( 'canale' === $comando && ( 4 === $argc || 5 === $argc ) ) {
+} elseif ( 'canale' === $comando && 4 === $argc ) {
 	list( , , $file, $p ) = $argv;
 	$licenze = riserva_registro( $file );
 	$vecchio = riserva_canale( $p );
-	$canale  = $vecchio && 'nuovo' !== ( $argv[4] ?? '' ) ? $vecchio : random_bytes( 32 );
-	foreach ( $canale === $vecchio ? array() : glob( "$p/*/dati.bin" ) as $dati ) {
+	$canale  = random_bytes( 32 );
+	foreach ( $vecchio ? glob( "$p/*/dati.bin" ) : array() as $dati ) {
 		$testo = ACME_Firma_V1::apri( file_get_contents( $dati ), $vecchio );
 		if ( false === $testo ) {
 			riserva_errore( 'Non riesco ad aprire i dati di un prodotto già pubblicato.' );
