@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<!-- Nessuna connessione possibile: la pagina non può inviare la chiave a nessuno. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<title>Crea la chiave di firma ACME</title>
+<style>
+:root { color-scheme: light; }
+body { margin: 0; background: #f4f5f7; color: #1b1f24; font: 17px/1.55 system-ui, sans-serif; }
+main { max-width: 42rem; margin: 0 auto; padding: 2.5rem 1.25rem 4rem; }
+h1 { font-size: 1.75rem; line-height: 1.2; margin: 0 0 .5rem; }
+h2 { font-size: 1.15rem; margin: 0 0 .25rem; }
+section { background: #fff; border: 1px solid #d5d9df; border-radius: 10px; padding: 1.25rem; margin-top: 1.25rem; }
+p { margin: .25rem 0 .75rem; }
+output { display: block; font: 15px/1.5 ui-monospace, Menlo, monospace; background: #f4f5f7; border-radius: 6px; padding: .75rem; overflow-wrap: anywhere; margin-bottom: .75rem; user-select: all; }
+button { font: inherit; font-weight: 600; min-height: 44px; padding: .5rem 1.1rem; border-radius: 8px; border: 1px solid #1f4fd8; background: #1f4fd8; color: #fff; cursor: pointer; }
+button.chiaro { background: #fff; color: #1f4fd8; }
+button:focus-visible { outline: 3px solid #1b1f24; outline-offset: 2px; }
+.segreto { border-color: #b3261e; }
+.segreto h2, .errore { color: #b3261e; }
+[hidden] { display: none; }
+</style>
+</head>
+<body>
+<main>
+<h1>Crea la chiave di firma</h1>
+<p>La chiave nasce in questo browser e non viene inviata né salvata da nessuna parte. Se chiudi la pagina senza copiarla, è persa e ne crei un'altra.</p>
+<button id="crea" type="button">Crea la chiave</button>
+<p id="stato" role="status"></p>
+
+<div id="risultato" hidden>
+<section class="segreto">
+<h2>1. Chiave privata: non mandarla a nessuno</h2>
+<p>Salvala subito nel gestore di password. Poi incollala su GitHub nel secret <strong>UPDATES_SIGNING_KEY</strong> di ogni plugin. Mai in chat, nemmeno con Claude.</p>
+<output id="privata">nascosta</output>
+<button type="button" data-copia="privata">Copia la chiave privata</button>
+<button type="button" class="chiaro" id="mostra" aria-pressed="false">Mostra</button>
+</section>
+<section>
+<h2>2. Chiave pubblica: questa si può mandare</h2>
+<p>Incollala nella chat con Claude: va nel codice dei plugin e serve solo a controllare le firme.</p>
+<output id="pubblica"></output>
+<button type="button" data-copia="pubblica">Copia la chiave pubblica</button>
+</section>
+</div>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const b64 = (byte) => btoa(String.fromCharCode(...byte));
+const valori = {};
+const stato = (testo, errore) => { $('stato').textContent = testo; $('stato').className = errore ? 'errore' : ''; };
+
+$('crea').addEventListener('click', async () => {
+	try {
+		const coppia = await crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify']);
+		const pkcs8 = new Uint8Array(await crypto.subtle.exportKey('pkcs8', coppia.privateKey));
+		const pubblica = new Uint8Array(await crypto.subtle.exportKey('raw', coppia.publicKey));
+		// Ed25519 in PKCS#8 (RFC 8410): 16 byte di intestazione, poi i 32 byte della chiave.
+		if (pkcs8.length !== 48 || pubblica.length !== 32) throw new Error('formato');
+		valori.privata = b64(pkcs8.slice(16));
+		valori.pubblica = b64(pubblica);
+		$('pubblica').textContent = valori.pubblica;
+		$('risultato').hidden = false;
+		$('crea').hidden = true;
+		stato('Chiave creata. Copia prima quella privata.');
+	} catch (e) {
+		stato('Questo browser non sa creare la chiave. Aggiorna Safari, Chrome o Firefox e riprova.', true);
+	}
+});
+
+$('mostra').addEventListener('click', () => {
+	const visibile = $('mostra').getAttribute('aria-pressed') !== 'true';
+	$('mostra').setAttribute('aria-pressed', visibile);
+	$('mostra').textContent = visibile ? 'Nascondi' : 'Mostra';
+	$('privata').textContent = visibile ? valori.privata : 'nascosta';
+});
+
+document.querySelectorAll('[data-copia]').forEach((b) => b.addEventListener('click', async () => {
+	const nome = b.dataset.copia;
+	try {
+		await navigator.clipboard.writeText(valori[nome]);
+		stato(nome === 'privata' ? 'Chiave privata copiata.' : 'Chiave pubblica copiata.');
+		b.textContent = 'Copiata';
+	} catch (e) {
+		stato('Copia non riuscita: premi Mostra, seleziona il testo e copialo a mano.', true);
+	}
+}));
+</script>
+</body>
+</html>
