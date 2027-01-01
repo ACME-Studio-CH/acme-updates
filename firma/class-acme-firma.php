@@ -85,8 +85,37 @@ if ( ! class_exists( 'ACME_Firma_V1', false ) ) {
 			return is_string( $codice ) ? $codice : '';
 		}
 
-		/** Chiave che apre la busta della licenza, o null se il codice è sbagliato (ha 4 cifre di controllo). */
-		public static function chiave_licenza( $codice ) {
+		/** Dominio di questo sito, o della rete: minuscolo, senza www e senza porta. */
+		public static function dominio() {
+			$home = is_multisite() ? 'https://' . get_network()->domain : (string) get_option( 'home' );
+			return self::pulisci_dominio( (string) parse_url( $home, PHP_URL_HOST ) );
+		}
+
+		/** Stessa forma del dominio nel sito e nella Action, anche per i nomi con accenti. */
+		public static function pulisci_dominio( $dominio ) {
+			$dominio = trim( $dominio, " \t\r\n." );
+			if ( preg_match( '/[^\x00-\x7f]/', $dominio ) && function_exists( 'idn_to_ascii' ) ) {
+				$dominio = (string) idn_to_ascii( $dominio, IDNA_DEFAULT, INTL_IDNA_VARIANT_UTS46 );
+			}
+			return (string) preg_replace( '/\Awww\./', '', strtolower( $dominio ) );
+		}
+
+		/** Il dominio e quelli da cui dipende: dev.esempio.ch vale anche come esempio.ch, mai come ch. */
+		public static function domini_coperti( $dominio ) {
+			$parti  = explode( '.', $dominio );
+			$domini = array();
+			while ( count( $parti ) > 1 ) {
+				$domini[] = implode( '.', $parti );
+				array_shift( $parti );
+			}
+			return $domini ? $domini : array( $dominio );
+		}
+
+		/**
+		 * Chiave che apre la busta della licenza, o null se il codice è sbagliato (ha 4 cifre di controllo).
+		 * Dipende dal dominio: lo stesso codice su un altro sito non apre nulla.
+		 */
+		public static function chiave_licenza( $codice, $dominio ) {
 			$cifre = preg_replace( '/\AACME-|[\s-]/', '', strtoupper( trim( (string) $codice ) ) );
 			if ( ! preg_match( '/\A[0-9A-F]{36}\z/', (string) $cifre ) ) {
 				return null;
@@ -95,7 +124,7 @@ if ( ! class_exists( 'ACME_Firma_V1', false ) ) {
 			if ( strtoupper( substr( hash( 'sha256', "acme-licenza-v1/$segreto" ), 0, 4 ) ) !== substr( $cifre, 32 ) ) {
 				return null;
 			}
-			return hash_hkdf( 'sha256', hex2bin( $segreto ), 32, 'acme-licenza-busta-v1' );
+			return hash_hkdf( 'sha256', hex2bin( $segreto ), 32, "acme-licenza-busta-v1/$dominio" );
 		}
 
 		/** Apre un file cifrato. False se la chiave è sbagliata o il file è alterato. */
@@ -158,7 +187,7 @@ if ( ! class_exists( 'ACME_Firma_V1', false ) ) {
 		 * Tiene in memoria il risultato per 12 ore, o per 1 ora se non c'è nulla da leggere.
 		 */
 		public static function leggi( $url, $memoria, $subito = false ) {
-			if ( '' === (string) $url || null === self::chiave_licenza( self::licenza() ) ) {
+			if ( '' === (string) $url || null === self::chiave_licenza( self::licenza(), self::dominio() ) ) {
 				return null;
 			}
 			$info = $subito ? false : get_site_transient( $memoria );
@@ -177,7 +206,10 @@ if ( ! class_exists( 'ACME_Firma_V1', false ) ) {
 			if ( null === $buste ) {
 				return false;
 			}
-			$canale = self::busta( $buste, self::chiave_licenza( self::licenza() ) );
+			$canale = null;
+			foreach ( self::domini_coperti( self::dominio() ) as $dominio ) {
+				$canale = $canale ?? self::busta( $buste, self::chiave_licenza( self::licenza(), $dominio ) );
+			}
 			set_site_transient( 'acme_licenza_stato', $canale ? 'attiva' : 'non_attiva', DAY_IN_SECONDS );
 			return $canale;
 		}
@@ -305,7 +337,7 @@ if ( ! class_exists( 'ACME_Firma_V1', false ) ) {
 			if ( isset( $_POST['togli'] ) ) {
 				delete_site_option( 'acme_licenza' );
 				$esito = 'tolta';
-			} elseif ( null === self::chiave_licenza( $codice ) ) {
+			} elseif ( null === self::chiave_licenza( $codice, self::dominio() ) ) {
 				wp_safe_redirect( self::indirizzo_pagina( 'errata' ) );
 				exit;
 			} else {
@@ -324,7 +356,7 @@ if ( ! class_exists( 'ACME_Firma_V1', false ) ) {
 		public static function mostra_licenza() {
 			$codice = self::licenza();
 			$fissa  = defined( 'ACME_LICENZA' );
-			$valida = null !== self::chiave_licenza( $codice );
+			$valida = null !== self::chiave_licenza( $codice, self::dominio() );
 			if ( '' === $codice ) {
 				$stato = 'Nessuna licenza inserita. I prodotti ACME funzionano, ma non ricevono aggiornamenti.';
 			} elseif ( ! $valida ) {
@@ -332,7 +364,7 @@ if ( ! class_exists( 'ACME_Firma_V1', false ) ) {
 			} else {
 				$canale = self::canale( self::indirizzo( '0' ) );
 				$stato  = is_string( $canale ) ? 'Licenza attiva: il sito riceve gli aggiornamenti.'
-					: ( null === $canale ? 'Licenza non attiva. I prodotti ACME funzionano, ma non ricevono aggiornamenti. Contatta ACME Studio.'
+					: ( null === $canale ? 'Licenza non attiva per ' . self::dominio() . '. I prodotti ACME funzionano, ma non ricevono aggiornamenti. Se il sito ha cambiato dominio, comunica quello nuovo ad ACME Studio.'
 						: 'Il server degli aggiornamenti non risponde: lo stato della licenza non è verificabile adesso. Riprova più tardi.' );
 			}
 			$esiti = array(
@@ -346,6 +378,7 @@ if ( ! class_exists( 'ACME_Firma_V1', false ) ) {
 				echo '<div class="notice notice-' . esc_attr( $esiti[ $esito ][0] ) . '" role="status"><p>' . esc_html( $esiti[ $esito ][1] ) . '</p></div>';
 			}
 			echo '<p>Una sola licenza per sito, valida per tutti i plugin e il tema ACME. Serve solo a ricevere gli aggiornamenti.</p>';
+			echo '<p><strong>Dominio:</strong> ' . esc_html( self::dominio() ) . '. La licenza vale per il dominio indicato da ACME Studio e per i suoi sottodomini.</p>';
 			echo '<p><strong>Stato:</strong> ' . esc_html( $stato ) . '</p>';
 			if ( $fissa ) {
 				echo '<p>La licenza è impostata in <code>wp-config.php</code> con la costante <code>ACME_LICENZA</code> e si cambia lì.</p></div>';
@@ -370,10 +403,10 @@ if ( ! class_exists( 'ACME_Firma_V1', false ) ) {
 			if ( ! $schermo || ! in_array( preg_replace( '/-network\z/', '', $schermo->base ), array( 'plugins', 'themes', 'update-core' ), true ) || ! current_user_can( self::permesso() ) ) {
 				return;
 			}
-			if ( null === self::chiave_licenza( self::licenza() ) ) {
+			if ( null === self::chiave_licenza( self::licenza(), self::dominio() ) ) {
 				$testo = 'i plugin e il tema ACME non ricevono aggiornamenti perché manca la licenza di questo sito.';
 			} elseif ( 'non_attiva' === get_site_transient( 'acme_licenza_stato' ) ) {
-				$testo = 'i plugin e il tema ACME non ricevono aggiornamenti perché la licenza di questo sito non è attiva.';
+				$testo = 'i plugin e il tema ACME non ricevono aggiornamenti perché la licenza non è attiva per questo dominio.';
 			} else {
 				return;
 			}

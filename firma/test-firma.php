@@ -33,6 +33,13 @@ define( 'MB_IN_BYTES', 1048576 );
 $t_opzioni = array();
 $t_web     = array();
 $t_visite  = array();
+function is_multisite() {
+	return false;
+}
+function get_option( $n ) {
+	return 'home' === $n ? $GLOBALS['t_home'] : false;
+}
+$t_home = 'https://uno.ch';
 function get_site_option( $n, $d = false ) {
 	return $GLOBALS['t_opzioni'][ $n ] ?? $d;
 }
@@ -222,9 +229,10 @@ t_firma( 'programma: chiave malformata', 1 === $firma( 'abc' )[0] );
 
 /* Licenze: creazione, pubblicazione, lettura dal sito, revoca, cambio di chiave */
 $riserva = dirname( $firma_f ) . '/riserva.php';
-$esegui  = function ( $argomenti, $segreti, $sito = '' ) use ( $riserva ) {
+$esegui  = function ( $argomenti, $segreti, $sito = '', $domini = '' ) use ( $riserva ) {
 	putenv( 'UPDATES_SIGNING_KEY=' . implode( "\n", array_map( 'base64_encode', $segreti ) ) );
 	putenv( "LICENZA_SITO=$sito" );
+	putenv( "LICENZA_DOMINI=$domini" );
 	$righe = array();
 	exec( implode( ' ', array_map( 'escapeshellarg', array_merge( array( PHP_BINARY, $riserva ), $argomenti ) ) ) . ' 2>&1', $righe, $esito );
 	putenv( 'UPDATES_SIGNING_KEY' );
@@ -235,12 +243,13 @@ $reg     = "$dir/registro.bin";
 $rie     = "$dir/riepilogo.md";
 $id      = str_repeat( 'c', 32 );
 $base    = 'https://u.test/p';
-$licenza = function ( $sito, $segreti ) use ( $esegui, $reg, $rie ) {
-	$fatto = $esegui( array( 'licenza', 'crea', $reg, $rie ), $segreti, $sito );
+$licenza = function ( $sito, $segreti, $domini = '' ) use ( $esegui, $reg, $rie ) {
+	$fatto = $esegui( array( 'licenza', 'crea', $reg, $rie ), $segreti, $sito, $domini );
 	return $fatto && preg_match( '/ACME-[0-9A-F-]+/', file_get_contents( $rie ), $m ) ? $m[0] : null;
 };
 /* Che cosa vede un sito con questo codice */
-$sito    = function ( $codice ) use ( $dir, $id, $base ) {
+$sito    = function ( $codice, $home = null ) use ( $dir, $id, $base ) {
+	$GLOBALS['t_home']    = $home ?? ( $codice === $GLOBALS['due'] ? 'https://due.ch' : 'https://uno.ch' );
 	$GLOBALS['t_opzioni'] = array( 'acme_licenza' => $codice );
 	$GLOBALS['t_visite']  = array();
 	$GLOBALS['t_web']     = array();
@@ -266,6 +275,22 @@ $info = $sito( $uno );
 t_firma( 'sito con licenza: dati firmati', $ok( $info ) && 'attiva' === $t_opzioni['_t_acme_licenza_stato'] );
 t_firma( 'sito con licenza: zip leggibile', 'zip' === ACME_Firma_V1::apri( file_get_contents( "$dir/p/" . substr( $info['download_url'], strlen( "$base/" ) ) ), base64_decode( $info['chiave'] ) ) );
 t_firma( 'sito con licenza: codice in minuscolo e con spazi', $ok( $sito( ' ' . strtolower( $uno ) . ' ' ) ) );
+foreach ( array( 'https://www.uno.ch', 'http://UNO.ch:8080/blog', 'https://dev.uno.ch', 'https://a.b.uno.ch' ) as $h ) {
+	t_firma( "dominio: vale anche $h", $ok( $sito( $uno, $h ) ) );
+}
+foreach ( array( 'https://due.ch', 'https://finto-uno.ch', 'https://uno.ch.altro.ch', 'https://ch', '' ) as $h ) {
+	t_firma( "dominio: codice copiato su $h", null === $sito( $uno, $h ) && 'non_attiva' === $t_opzioni['_t_acme_licenza_stato'] );
+}
+$tre = $licenza( 'https://www.tre.ch/', $solo, '*.tre.com, tre.ch' );
+$esegui( array( 'canale', $reg, "$dir/p" ), $solo );
+t_firma( 'dominio: più domini con lo stesso codice', $ok( $sito( $tre, 'https://tre.ch' ) ) && $ok( $sito( $tre, 'https://dev.tre.com' ) ) );
+t_firma( 'dominio: *.ch rifiutato', ! $licenza( '*.ch', $solo ) );
+$sotto = $licenza( 'shop.sei.ch', $solo );
+$esegui( array( 'canale', $reg, "$dir/p" ), $solo );
+t_firma( 'dominio: la licenza di un sottodominio non vale per il dominio', $ok( $sito( $sotto, 'https://shop.sei.ch' ) ) && null === $sito( $sotto, 'https://sei.ch' ) );
+t_firma( 'dominio: cambio senza codice nuovo', $esegui( array( 'licenza', 'domini', $reg, $rie ), $solo, 'tre.com', 'nuovo.ch' ) && $esegui( array( 'canale', $reg, "$dir/p" ), $solo ) && $ok( $sito( $tre, 'https://nuovo.ch' ) ) && null === $sito( $tre, 'https://tre.ch' ) );
+t_firma( 'dominio: non si prende quello di un\'altra licenza', ! $esegui( array( 'licenza', 'domini', $reg, $rie ), $solo, 'nuovo.ch', 'nuovo.ch due.ch' ) && ! $licenza( 'quinto.ch', $solo, 'due.ch' ) );
+t_firma( 'dominio: cambio senza elenco nuovo rifiutato', ! $esegui( array( 'licenza', 'domini', $reg, $rie ), $solo, 'nuovo.ch' ) );
 t_firma( 'sito senza licenza: nessuna richiesta', null === $sito( '' ) && ! $t_visite );
 $sbagliato = substr( $uno, 0, -1 ) . ( '0' === substr( $uno, -1 ) ? '1' : '0' );
 t_firma( 'codice con un errore: riconosciuto subito', null === $sito( $sbagliato ) && ! $t_visite );

@@ -4,11 +4,12 @@
  *
  * Uso:
  *   php bin/riserva.php pubblica <cartella del prodotto> <file.zip> <info.json firmato> <cartella p> <indirizzo base>
- *   php bin/riserva.php licenza <crea|revoca|elenco> <registro.bin> <riepilogo.md>   (nome del sito in LICENZA_SITO)
+ *   php bin/riserva.php licenza <crea|domini|revoca|elenco> <registro.bin> <riepilogo.md>
+ *     LICENZA_SITO: dominio del sito. LICENZA_DOMINI: altri domini (crea) o elenco completo nuovo (domini)
  *   php bin/riserva.php canale <registro.bin> <cartella p>
  *
  * Com'è fatto:
- *   chiavi.bin          buste da 72 byte, una per licenza attiva più riempitivi casuali: dentro c'è la chiave del canale
+ *   chiavi.bin          buste da 72 byte, una per dominio di ogni licenza attiva più riempitivi casuali: dentro c'è la chiave del canale
  *   <prodotto>/dati.bin dati firmati e chiave dello zip, cifrati con la chiave del canale
  *   <prodotto>/*.bin    lo zip, cifrato con una chiave casuale diversa a ogni rilascio
  *   registro.bin        elenco delle licenze, cifrato. Sta solo in una repo privata, mai sul server
@@ -84,7 +85,9 @@ function riserva_buste( $p, $canale, array $licenze ) {
 	}
 	foreach ( $licenze as $licenza ) {
 		if ( empty( $licenza['revocata'] ) ) {
-			$buste[] = riserva_cifra( $canale, ACME_Firma_V1::chiave_licenza( $licenza['codice'] ) );
+			foreach ( $licenza['domini'] as $dominio ) {
+				$buste[] = riserva_cifra( $canale, ACME_Firma_V1::chiave_licenza( $licenza['codice'], $dominio ) );
+			}
 		}
 	}
 	while ( count( $buste ) % 64 ) {
@@ -97,6 +100,19 @@ function riserva_buste( $p, $canale, array $licenze ) {
 		$buste[ $j ] = $t;
 	}
 	riserva_scrivi( "$p/chiavi.bin", implode( '', $buste ) );
+}
+
+/** Ogni dominio comprende i suoi sottodomini: *.esempio.ch ed esempio.ch sono la stessa cosa. Elenco di domini ripuliti da un testo separato da virgole o spazi. Accetta anche indirizzi completi. */
+function riserva_domini( $testo ) {
+	$domini = array();
+	foreach ( preg_split( '/[\s,;]+/', $testo, -1, PREG_SPLIT_NO_EMPTY ) as $d ) {
+		$d = ACME_Firma_V1::pulisci_dominio( (string) preg_replace( '#\A[a-z]+://|\A\*\.|[/:].*\z#i', '', $d ) );
+		if ( strlen( $d ) > 253 || ! preg_match( '/\A([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]\z/', $d ) ) {
+			riserva_errore( 'Un dominio non è scritto bene. Esempio corretto: esempio.ch, esempio.com' );
+		}
+		$domini[] = $d;
+	}
+	return array_values( array_unique( $domini ) );
 }
 
 function riserva_registro( $file ) {
@@ -150,36 +166,54 @@ if ( 'pubblica' === $comando && 7 === $argc ) {
 } elseif ( 'licenza' === $comando && 5 === $argc ) {
 	list( , , $azione, $file, $riepilogo ) = $argv;
 	$licenze = riserva_registro( $file );
-	$sito    = trim( (string) getenv( 'LICENZA_SITO' ) );
-	$attiva  = null;
+	$sito    = riserva_domini( (string) getenv( 'LICENZA_SITO' ) );
+	$altri   = riserva_domini( (string) getenv( 'LICENZA_DOMINI' ) );
+	// A quale licenza attiva appartiene ogni dominio
+	$di = array();
 	foreach ( $licenze as $i => $licenza ) {
-		if ( empty( $licenza['revocata'] ) && mb_strtolower( $licenza['sito'] ) === mb_strtolower( $sito ) ) {
-			$attiva = $i;
+		foreach ( empty( $licenza['revocata'] ) ? $licenza['domini'] : array() as $d ) {
+			$di[ $d ] = $i;
 		}
 	}
-	if ( 'elenco' !== $azione && ! preg_match( '/\A[\p{L}\p{N}][\p{L}\p{N} ._-]{1,79}\z/u', $sito ) ) {
-		riserva_errore( 'Scrivi il nome del sito, per esempio esempio.ch (lettere, numeri, spazi, punti e trattini).' );
+	if ( 'elenco' !== $azione && 1 !== count( $sito ) ) {
+		riserva_errore( 'Scrivi un solo dominio nel campo del sito, per esempio esempio.ch. Gli altri vanno nel campo dei domini.' );
 	}
+	$attiva = $sito ? $di[ $sito[0] ] ?? null : null;
 	if ( 'crea' === $azione ) {
-		if ( null !== $attiva ) {
-			riserva_errore( 'Questo sito ha già una licenza attiva. Per sostituirla, revocala e creane una nuova.' );
+		$domini = array_values( array_unique( array_merge( $sito, $altri ) ) );
+		if ( array_intersect_key( $di, array_flip( $domini ) ) ) {
+			riserva_errore( 'Uno di questi domini ha già una licenza attiva. Usa Cambia domini, oppure revocala e creane una nuova.' );
 		}
 		$segreto   = strtoupper( bin2hex( random_bytes( 16 ) ) );
 		$cifre     = $segreto . strtoupper( substr( hash( 'sha256', "acme-licenza-v1/$segreto" ), 0, 4 ) );
 		$codice    = 'ACME-' . implode( '-', str_split( $cifre, 6 ) );
-		$licenze[] = array( 'sito' => $sito, 'codice' => $codice, 'creata' => gmdate( 'Y-m-d' ) );
-		$testo     = "## Licenza per $sito\n\n```\n$codice\n```\n\nNel sito: **Impostazioni > Licenza ACME**, incolla il codice e salva. Vale per tutti i prodotti ACME.\n";
+		$licenze[] = array( 'domini' => $domini, 'codice' => $codice, 'creata' => gmdate( 'Y-m-d' ) );
+		$testo     = "## Licenza per {$sito[0]}\n\n```\n$codice\n```\n\nVale solo su: " . implode( ', ', $domini ) . ", sottodomini compresi.\n\nNel sito: **Impostazioni > Licenza ACME**, incolla il codice e salva. Vale per tutti i prodotti ACME.\n";
+	} elseif ( 'domini' === $azione ) {
+		if ( null === $attiva ) {
+			riserva_errore( 'Nessuna licenza attiva per questo dominio. Usa Elenco per vedere quelle esistenti.' );
+		}
+		if ( ! $altri ) {
+			riserva_errore( 'Scrivi nel campo dei domini l\'elenco completo di quelli nuovi.' );
+		}
+		foreach ( $altri as $d ) {
+			if ( ( $di[ $d ] ?? $attiva ) !== $attiva ) {
+				riserva_errore( 'Uno di questi domini ha già un\'altra licenza attiva.' );
+			}
+		}
+		$licenze[ $attiva ]['domini'] = $altri;
+		$testo                        = '## Domini aggiornati' . "\n\nLa licenza ora vale solo su: " . implode( ', ', $altri ) . ", sottodomini compresi.\n\nIl codice resta lo stesso: nel sito non c'è nulla da cambiare.\n";
 	} elseif ( 'revoca' === $azione ) {
 		if ( null === $attiva ) {
-			riserva_errore( 'Nessuna licenza attiva con questo nome. Usa Elenco per vedere i nomi.' );
+			riserva_errore( 'Nessuna licenza attiva per questo dominio. Usa Elenco per vedere quelle esistenti.' );
 		}
 		unset( $licenze[ $attiva ]['codice'] );
 		$licenze[ $attiva ]['revocata'] = gmdate( 'Y-m-d' );
-		$testo                          = "## Licenza di $sito revocata\n\nIl sito continua a funzionare, ma non riceve più aggiornamenti. Gli altri siti non cambiano.\n";
+		$testo                          = "## Licenza di {$sito[0]} revocata\n\nIl sito continua a funzionare, ma non riceve più aggiornamenti. Gli altri siti non cambiano.\n";
 	} elseif ( 'elenco' === $azione ) {
-		$testo = "## Licenze\n\n| Sito | Creata | Stato |\n|---|---|---|\n";
+		$testo = "## Licenze\n\n| Domini | Creata | Stato |\n|---|---|---|\n";
 		foreach ( $licenze as $licenza ) {
-			$testo .= "| {$licenza['sito']} | {$licenza['creata']} | " . ( empty( $licenza['revocata'] ) ? 'attiva' : "revocata il {$licenza['revocata']}" ) . " |\n";
+			$testo .= "| " . implode( ', ', $licenza['domini'] ) . " | {$licenza['creata']} | " . ( empty( $licenza['revocata'] ) ? 'attiva' : "revocata il {$licenza['revocata']}" ) . " |\n";
 		}
 		$testo .= $licenze ? '' : "\nNessuna licenza.\n";
 	} else {

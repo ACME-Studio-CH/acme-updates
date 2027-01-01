@@ -31,9 +31,9 @@ Se qualcosa non torna non installa nulla e mostra un avviso. Lo zip caricato a m
 
 ## Licenze
 
-Il server è pubblico, quindi i file sono cifrati (XSalsa20-Poly1305) e hanno nomi casuali. Li apre solo un sito con una **licenza attiva**: una per sito, valida per tutti i prodotti, inserita una volta in Impostazioni > Licenza ACME.
+Il server è pubblico, quindi i file sono cifrati (XSalsa20-Poly1305) e hanno nomi casuali. Li apre solo un sito con una **licenza attiva** per il suo dominio: una per sito, valida per tutti i prodotti, inserita una volta in Impostazioni > Licenza ACME.
 
-- `chiavi.bin` contiene una busta per ogni licenza attiva, in ordine casuale e con riempitivi: non si vede quante sono né di chi.
+- `chiavi.bin` contiene una busta per ogni dominio con licenza attiva, in ordine casuale e con riempitivi: non si vede quante sono né di chi.
 - Revocare cambia la chiave del canale e toglie la busta di quel sito. Gli altri continuano senza fare nulla.
 - Licenza assente, revocata o server fermo: si fermano solo gli aggiornamenti, mai il prodotto o il sito.
 - L'elenco con i nomi è cifrato e sta solo in una repo privata, nel ramo `licenze`. Da lì si creano e revocano le licenze (Action **Licenze**).
@@ -45,7 +45,8 @@ Limiti:
 - Se la Action **Licenze** finisce in rosso, la revoca non è completa: rilanciala con **Rinnova**.
 - In una rete di siti WordPress serve una licenza sola; i prodotti vanno attivati per tutta la rete, altrimenti non si aggiornano.
 - Un sito revocato tiene la versione che ha già, e chi ha accesso ai suoi file può averne una copia. Perde i rilasci successivi.
-- Il codice non è legato al dominio: copiato su un altro sito, funziona finché non si revoca. Senza un server nostro l'uso doppio non si vede.
+- La licenza vale solo per i domini indicati e i loro sottodomini (`esempio.ch` copre `*.esempio.ch`, quindi anche la versione di prova; non dare una licenza a un dominio condiviso da più clienti, come quello provvisorio di un hosting, ma al sottodominio del cliente): il dominio entra nel calcolo della chiave, quindi un codice copiato altrove non apre nulla. Chi modifica apposta il codice PHP per fingere un altro dominio può aggirarlo, finché non si revoca.
+- Se un sito cambia dominio, si ferma solo la ricerca di aggiornamenti: Action **Licenze**, **Cambia domini**. Il codice resta lo stesso.
 - Un sito revocato può restare senza il correttivo di un difetto di sicurezza: se è di un cliente, avvisalo prima.
 
 **Dati personali:** come nome usa il dominio, non una persona. Il registro è comunque cifrato (art. 8 nLPD, art. 3 OPDa).
