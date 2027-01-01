@@ -28,6 +28,7 @@ function download_url( $url, $timeout = 300 ) {
 
 /* Il minimo di WordPress per leggere dal server finto */
 define( 'HOUR_IN_SECONDS', 3600 );
+defined( 'MINUTE_IN_SECONDS' ) || define( 'MINUTE_IN_SECONDS', 60 );
 define( 'DAY_IN_SECONDS', 86400 );
 define( 'MB_IN_BYTES', 1048576 );
 $t_opzioni = array();
@@ -37,7 +38,7 @@ function is_multisite() {
 	return false;
 }
 function get_option( $n ) {
-	return 'home' === $n ? $GLOBALS['t_home'] : false;
+	return 'home' === $n ? $GLOBALS['t_home'] : ( 'siteurl' === $n ? ( $GLOBALS['t_bacheca'] ?? $GLOBALS['t_home'] ) : false );
 }
 $t_home = 'https://uno.ch';
 function get_site_option( $n, $d = false ) {
@@ -290,7 +291,19 @@ $esegui( array( 'canale', $reg, "$dir/p" ), $solo );
 t_firma( 'dominio: la licenza di un sottodominio non vale per il dominio', $ok( $sito( $sotto, 'https://shop.sei.ch' ) ) && null === $sito( $sotto, 'https://sei.ch' ) );
 t_firma( 'dominio: cambio senza codice nuovo', $esegui( array( 'licenza', 'domini', $reg, $rie ), $solo, 'tre.com', 'nuovo.ch' ) && $esegui( array( 'canale', $reg, "$dir/p" ), $solo ) && $ok( $sito( $tre, 'https://nuovo.ch' ) ) && null === $sito( $tre, 'https://tre.ch' ) );
 t_firma( 'dominio: non si prende quello di un\'altra licenza', ! $esegui( array( 'licenza', 'domini', $reg, $rie ), $solo, 'nuovo.ch', 'nuovo.ch due.ch' ) && ! $licenza( 'quinto.ch', $solo, 'due.ch' ) );
+$t_bacheca = 'https://altrove.ch/wp';
+t_firma( 'dominio: cambiare solo l\'indirizzo pubblico non basta', null === $sito( $due, 'https://due.ch' ) && 'non_attiva' === $t_opzioni['_t_acme_licenza_stato'] );
+$t_bacheca = 'https://wp.due.ch';
+t_firma( 'dominio: bacheca su un altro indirizzo coperto', $ok( $sito( $due, 'https://due.ch' ) ) );
+unset( $t_bacheca );
 t_firma( 'dominio: cambio senza elenco nuovo rifiutato', ! $esegui( array( 'licenza', 'domini', $reg, $rie ), $solo, 'nuovo.ch' ) );
+$sito( $due );
+$t_web     = array();
+$t_visite  = array();
+$t_opzioni = array( 'acme_licenza' => $due );
+ACME_Firma_V1::leggi( "$base/$id/dati.bin", 'prodotto_a' );
+ACME_Firma_V1::leggi( "$base/$id/dati.bin", 'prodotto_b' );
+t_firma( 'server fermo: aspetta un prodotto solo, non tutti', 1 === count( $t_visite ) );
 t_firma( 'sito senza licenza: nessuna richiesta', null === $sito( '' ) && ! $t_visite );
 $sbagliato = substr( $uno, 0, -1 ) . ( '0' === substr( $uno, -1 ) ? '1' : '0' );
 t_firma( 'codice con un errore: riconosciuto subito', null === $sito( $sbagliato ) && ! $t_visite );

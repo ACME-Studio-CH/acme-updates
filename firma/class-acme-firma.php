@@ -91,6 +91,15 @@ if ( ! class_exists( 'ACME_Firma_V1', false ) ) {
 			return self::pulisci_dominio( (string) parse_url( $home, PHP_URL_HOST ) );
 		}
 
+		/**
+		 * Domini che la licenza deve coprire: quello pubblico e, se diverso, quello della bacheca.
+		 * Così non basta cambiare per un momento l'indirizzo del sito nelle impostazioni.
+		 */
+		private static function domini() {
+			$bacheca = is_multisite() ? '' : self::pulisci_dominio( (string) parse_url( (string) get_option( 'siteurl' ), PHP_URL_HOST ) );
+			return array_unique( array_filter( array( self::dominio(), $bacheca ) ) );
+		}
+
 		/** Stessa forma del dominio nel sito e nella Action, anche per i nomi con accenti. */
 		public static function pulisci_dominio( $dominio ) {
 			$dominio = trim( $dominio, " \t\r\n." );
@@ -202,13 +211,24 @@ if ( ! class_exists( 'ACME_Firma_V1', false ) ) {
 
 		/** Chiave del canale aperta con la licenza del sito. Null se la licenza non è attiva, false se il server non risponde. */
 		private static function canale( $url ) {
+			// Se il server è fermo lo prova un prodotto solo, non tutti: ogni attesa blocca la bacheca.
+			if ( get_site_transient( 'acme_server_fermo' ) ) {
+				return false;
+			}
 			$buste = self::scarica_testo( dirname( $url, 2 ) . '/chiavi.bin' );
 			if ( null === $buste ) {
+				set_site_transient( 'acme_server_fermo', 1, 5 * MINUTE_IN_SECONDS );
 				return false;
 			}
 			$canale = null;
-			foreach ( self::domini_coperti( self::dominio() ) as $dominio ) {
-				$canale = $canale ?? self::busta( $buste, self::chiave_licenza( self::licenza(), $dominio ) );
+			foreach ( self::domini() as $da_coprire ) {
+				$canale = null;
+				foreach ( self::domini_coperti( $da_coprire ) as $dominio ) {
+					$canale = $canale ?? self::busta( $buste, self::chiave_licenza( self::licenza(), $dominio ) );
+				}
+				if ( null === $canale ) {
+					break;
+				}
 			}
 			set_site_transient( 'acme_licenza_stato', $canale ? 'attiva' : 'non_attiva', DAY_IN_SECONDS );
 			return $canale;
@@ -346,7 +366,7 @@ if ( ! class_exists( 'ACME_Firma_V1', false ) ) {
 			}
 			// Il prossimo controllo riparte da zero con la licenza nuova.
 			do_action( 'acme_licenza_cambiata' );
-			foreach ( array( 'acme_licenza_stato', 'update_plugins', 'update_themes' ) as $nome ) {
+			foreach ( array( 'acme_licenza_stato', 'acme_server_fermo', 'update_plugins', 'update_themes' ) as $nome ) {
 				delete_site_transient( $nome );
 			}
 			wp_safe_redirect( self::indirizzo_pagina( $esito ) );
@@ -364,7 +384,7 @@ if ( ! class_exists( 'ACME_Firma_V1', false ) ) {
 			} else {
 				$canale = self::canale( self::indirizzo( '0' ) );
 				$stato  = is_string( $canale ) ? 'Licenza attiva: il sito riceve gli aggiornamenti.'
-					: ( null === $canale ? 'Licenza non attiva per ' . self::dominio() . '. I prodotti ACME funzionano, ma non ricevono aggiornamenti. Se il sito ha cambiato dominio, comunica quello nuovo ad ACME Studio.'
+					: ( null === $canale ? 'Licenza non attiva per ' . implode( ' e ', self::domini() ) . '. I prodotti ACME funzionano, ma non ricevono aggiornamenti. Se il sito ha cambiato dominio, comunica quello nuovo ad ACME Studio.'
 						: 'Il server degli aggiornamenti non risponde: lo stato della licenza non è verificabile adesso. Riprova più tardi.' );
 			}
 			$esiti = array(
@@ -378,7 +398,7 @@ if ( ! class_exists( 'ACME_Firma_V1', false ) ) {
 				echo '<div class="notice notice-' . esc_attr( $esiti[ $esito ][0] ) . '" role="status"><p>' . esc_html( $esiti[ $esito ][1] ) . '</p></div>';
 			}
 			echo '<p>Una sola licenza per sito, valida per tutti i plugin e il tema ACME. Serve solo a ricevere gli aggiornamenti.</p>';
-			echo '<p><strong>Dominio:</strong> ' . esc_html( self::dominio() ) . '. La licenza vale per il dominio indicato da ACME Studio e per i suoi sottodomini.</p>';
+			echo '<p><strong>Dominio:</strong> ' . esc_html( implode( ' e ', self::domini() ) ) . '. La licenza vale per il dominio indicato da ACME Studio e per i suoi sottodomini.</p>';
 			echo '<p><strong>Stato:</strong> ' . esc_html( $stato ) . '</p>';
 			if ( $fissa ) {
 				echo '<p>La licenza è impostata in <code>wp-config.php</code> con la costante <code>ACME_LICENZA</code> e si cambia lì.</p></div>';

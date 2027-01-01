@@ -42,10 +42,10 @@ Il server è pubblico, quindi i file sono cifrati (XSalsa20-Poly1305) e hanno no
 Limiti:
 
 - Chi avesse sia il token di pubblicazione sia una licenza revocata potrebbe annullare la revoca, rimettendo sul server i file vecchi. Non potrebbe far installare nulla. Token rubato: cambialo e lancia **Rinnova**.
-- Se la Action **Licenze** finisce in rosso, la revoca non è completa: rilanciala con **Rinnova**.
+- Se la Action **Licenze** finisce in rosso, la revoca non è completa: rilanciala con **Rinnova**. Lancia una esecuzione alla volta e aspetta che finisca: GitHub ne tiene in coda una sola e annulla le altre. Una esecuzione annullata va rifatta.
 - In una rete di siti WordPress serve una licenza sola; i prodotti vanno attivati per tutta la rete, altrimenti non si aggiornano.
 - Un sito revocato tiene la versione che ha già, e chi ha accesso ai suoi file può averne una copia. Perde i rilasci successivi.
-- La licenza vale solo per i domini indicati e i loro sottodomini (`esempio.ch` copre `*.esempio.ch`, quindi anche la versione di prova; non dare una licenza a un dominio condiviso da più clienti, come quello provvisorio di un hosting, ma al sottodominio del cliente): il dominio entra nel calcolo della chiave, quindi un codice copiato altrove non apre nulla. Chi modifica apposta il codice PHP per fingere un altro dominio può aggirarlo, finché non si revoca.
+- La licenza vale solo per i domini indicati e i loro sottodomini (`esempio.ch` copre `*.esempio.ch`, quindi anche la versione di prova; non dare una licenza a un dominio condiviso da più clienti, come quello provvisorio di un hosting, ma al sottodominio del cliente): il dominio entra nel calcolo della chiave, quindi un codice copiato altrove non apre nulla. Se l'indirizzo del sito e quello di WordPress (Impostazioni > Generali) hanno domini diversi, la licenza deve coprirli tutti e due. Chi amministra il sito può comunque fingere un altro dominio, modificando il PHP o tutti e due gli indirizzi nel database: il legame scoraggia la copia del codice, non la rende impossibile. Il rimedio è la revoca.
 - Se un sito cambia dominio, si ferma solo la ricerca di aggiornamenti: Action **Licenze**, **Cambia domini**. Il codice resta lo stesso.
 - Un sito revocato può restare senza il correttivo di un difetto di sicurezza: se è di un cliente, avvisalo prima.
 
