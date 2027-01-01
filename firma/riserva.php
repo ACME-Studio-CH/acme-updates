@@ -1,14 +1,21 @@
 <?php
 /**
- * Canale riservato: solo chi ha già il prodotto installato può leggere gli aggiornamenti.
+ * Canale riservato: gli aggiornamenti li legge solo un sito con una licenza attiva.
  *
  * Uso:
- *   php bin/riserva.php chiave <slug> <file chiave-lettura.php da creare nello zip>
- *   php bin/riserva.php cifra <slug> <file.zip> <info.json firmato> <cartella di uscita> <indirizzo base>
+ *   php bin/riserva.php pubblica <cartella del prodotto> <file.zip> <info.json firmato> <cartella p> <indirizzo base>
+ *   php bin/riserva.php licenza <crea|revoca|elenco> <registro.bin> <riepilogo.md>   (nome del sito in LICENZA_SITO)
+ *   php bin/riserva.php canale <registro.bin> <cartella p> [nuovo]
  *
- * Le chiavi di lettura si ricavano da UPDATES_SIGNING_KEY con HKDF, una per prodotto: non servono altri secret
- * e dalla chiave di lettura non si può risalire a quella di firma. Non vanno mai in Git.
- * Durante un cambio di chiave (due righe nel secret) si pubblica per entrambe; lo zip contiene la più nuova, l'ultima.
+ * Com'è fatto:
+ *   chiavi.bin          buste da 72 byte, una per licenza attiva più riempitivi casuali: dentro c'è la chiave del canale
+ *   <prodotto>/dati.bin dati firmati e chiave dello zip, cifrati con la chiave del canale
+ *   <prodotto>/*.bin    lo zip, cifrato con una chiave casuale diversa a ogni rilascio
+ *   registro.bin        elenco delle licenze, cifrato. Sta solo in una repo privata, mai sul server
+ * Revocare una licenza = chiave del canale nuova, senza la busta di quel sito. Gli altri siti non si toccano.
+ *
+ * Le chiavi di ACME Studio si ricavano da UPDATES_SIGNING_KEY con HKDF: non servono altri secret.
+ * Durante un cambio di chiave il secret ha due righe e valgono tutte e due; il registro si scrive con l'ultima.
  */
 
 if ( 'cli' !== PHP_SAPI ) {
@@ -20,23 +27,20 @@ function riserva_errore( $testo ) {
 	exit( 1 );
 }
 
-/** Nome neutro della cartella e chiave di lettura per ogni riga del secret. */
-function riserva_canali( $slug ) {
-	$canali = array();
+/** Una chiave per ogni riga del secret, per l'uso indicato. */
+function riserva_maestre( $uso ) {
+	$chiavi = array();
 	foreach ( preg_split( '/\s+/', trim( (string) getenv( 'UPDATES_SIGNING_KEY' ) ), -1, PREG_SPLIT_NO_EMPTY ) as $riga ) {
 		$seme = base64_decode( $riga, true );
 		if ( false === $seme || 32 !== strlen( $seme ) ) {
 			riserva_errore( 'UPDATES_SIGNING_KEY non è nel formato atteso (base64 di 32 byte).' );
 		}
-		$canali[] = array(
-			'id'     => bin2hex( hash_hkdf( 'sha256', $seme, 16, "acme-canale-nome-v1/$slug" ) ),
-			'chiave' => hash_hkdf( 'sha256', $seme, 32, "acme-canale-lettura-v1/$slug" ),
-		);
+		$chiavi[] = hash_hkdf( 'sha256', $seme, 32, $uso );
 	}
-	if ( ! $canali ) {
+	if ( ! $chiavi ) {
 		riserva_errore( 'Secret UPDATES_SIGNING_KEY mancante.' );
 	}
-	return $canali;
+	return $chiavi;
 }
 
 function riserva_cifra( $testo, $chiave ) {
@@ -45,37 +49,157 @@ function riserva_cifra( $testo, $chiave ) {
 }
 
 function riserva_scrivi( $file, $testo ) {
-	if ( strlen( $testo ) !== file_put_contents( $file, $testo ) ) {
+	if ( ! is_dir( dirname( $file ) ) && ! mkdir( dirname( $file ), 0755, true ) || strlen( $testo ) !== file_put_contents( $file, $testo ) ) {
 		riserva_errore( 'Non riesco a scrivere ' . basename( $file ) );
 	}
 }
 
+function riserva_json( $dati ) {
+	return json_encode( $dati, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR );
+}
+
+/** Chiave del canale in uso, o null se il server è ancora vuoto. Si ferma se c'è ma non si apre. */
+function riserva_canale( $p ) {
+	if ( ! is_file( "$p/chiavi.bin" ) ) {
+		if ( glob( "$p/*/dati.bin" ) ) {
+			riserva_errore( 'Manca chiavi.bin ma ci sono già prodotti pubblicati: ripristinalo dalla storia della repo.' );
+		}
+		return null;
+	}
+	foreach ( riserva_maestre( 'acme-canale-maestro-v1' ) as $maestra ) {
+		$canale = ACME_Firma_V1::busta( file_get_contents( "$p/chiavi.bin" ), $maestra );
+		if ( $canale ) {
+			return $canale;
+		}
+	}
+	riserva_errore( 'UPDATES_SIGNING_KEY non apre chiavi.bin: il secret è diverso da quello usato per le licenze.' );
+}
+
+/** Scrive le buste in ordine casuale e con riempitivi, così non si vede quante licenze ci sono. */
+function riserva_buste( $p, $canale, array $licenze ) {
+	$buste = array();
+	foreach ( riserva_maestre( 'acme-canale-maestro-v1' ) as $maestra ) {
+		$buste[] = riserva_cifra( $canale, $maestra );
+	}
+	foreach ( $licenze as $licenza ) {
+		if ( empty( $licenza['revocata'] ) ) {
+			$buste[] = riserva_cifra( $canale, ACME_Firma_V1::chiave_licenza( $licenza['codice'] ) );
+		}
+	}
+	while ( count( $buste ) % 64 ) {
+		$buste[] = random_bytes( 72 );
+	}
+	for ( $i = count( $buste ) - 1; $i > 0; $i-- ) {
+		$j           = random_int( 0, $i );
+		$t           = $buste[ $i ];
+		$buste[ $i ] = $buste[ $j ];
+		$buste[ $j ] = $t;
+	}
+	riserva_scrivi( "$p/chiavi.bin", implode( '', $buste ) );
+}
+
+function riserva_registro( $file ) {
+	$maestre = riserva_maestre( 'acme-registro-licenze-v1' );
+	if ( ! is_file( $file ) ) {
+		return array();
+	}
+	foreach ( $maestre as $maestra ) {
+		$testo = ACME_Firma_V1::apri( file_get_contents( $file ), $maestra );
+		if ( false !== $testo ) {
+			return json_decode( $testo, true, 16, JSON_THROW_ON_ERROR );
+		}
+	}
+	riserva_errore( 'UPDATES_SIGNING_KEY non apre il registro delle licenze.' );
+}
+
+if ( ! function_exists( 'sodium_crypto_secretbox' ) ) {
+	riserva_errore( 'Manca l\'estensione PHP sodium.' );
+}
+define( 'ABSPATH', __DIR__ );
+foreach ( array( '/../includes', '/../inc', '' ) as $c ) {
+	if ( is_file( __DIR__ . "$c/class-acme-firma.php" ) ) {
+		require __DIR__ . "$c/class-acme-firma.php";
+		break;
+	}
+}
+
 $comando = $argv[1] ?? '';
-if ( 'chiave' === $comando && 4 === $argc ) {
-	$canali = riserva_canali( $argv[2] );
-	$canale = end( $canali );
-	riserva_scrivi(
-		$argv[3],
-		"<?php\n// Chiave di sola lettura degli aggiornamenti, aggiunta dal rilascio. Non pubblicarla.\nif ( ! defined( 'ABSPATH' ) ) {\n\texit;\n}\nreturn "
-		. var_export( array( 'id' => $canale['id'], 'chiave' => base64_encode( $canale['chiave'] ) ), true ) . ";\n"
-	);
-} elseif ( 'cifra' === $comando && 7 === $argc ) {
-	list( , , $slug, $zip, $json, $uscita, $base ) = $argv;
+if ( 'pubblica' === $comando && 7 === $argc ) {
+	list( , , $id, $zip, $json, $p, $base ) = $argv;
 	$dati = file_get_contents( $zip );
 	$info = json_decode( (string) file_get_contents( $json ), true );
+	if ( ! preg_match( '/\A[0-9a-f]{32}\z/', $id ) ) {
+		riserva_errore( 'Nome della cartella del prodotto non valido.' );
+	}
 	if ( ! $dati || empty( $info['signatures'] ) || hash( 'sha256', $dati ) !== $info['sha256'] ) {
 		riserva_errore( 'Lo zip non è quello firmato in info.json.' );
 	}
-	foreach ( riserva_canali( $slug ) as $canale ) {
-		$cartella = "$uscita/{$canale['id']}";
-		if ( ! is_dir( $cartella ) && ! mkdir( $cartella, 0755, true ) ) {
-			riserva_errore( 'Non riesco a creare la cartella di uscita.' );
-		}
-		$nome                 = bin2hex( random_bytes( 16 ) ) . '.bin';
-		$info['download_url'] = "$base/{$canale['id']}/$nome";
-		riserva_scrivi( "$cartella/$nome", riserva_cifra( $dati, $canale['chiave'] ) );
-		riserva_scrivi( "$cartella/dati.bin", riserva_cifra( json_encode( $info ), $canale['chiave'] ) );
+	$canale = riserva_canale( $p );
+	if ( ! $canale ) {
+		$canale = random_bytes( 32 );
+		riserva_buste( $p, $canale, array() );
 	}
+	array_map( 'unlink', glob( "$p/$id/*.bin" ) );
+	$chiave               = random_bytes( 32 );
+	$nome                 = bin2hex( random_bytes( 16 ) ) . '.bin';
+	$info['download_url'] = "$base/$id/$nome";
+	$info['chiave']       = base64_encode( $chiave );
+	riserva_scrivi( "$p/$id/$nome", riserva_cifra( $dati, $chiave ) );
+	riserva_scrivi( "$p/$id/dati.bin", riserva_cifra( riserva_json( $info ), $canale ) );
+} elseif ( 'licenza' === $comando && 5 === $argc ) {
+	list( , , $azione, $file, $riepilogo ) = $argv;
+	$licenze = riserva_registro( $file );
+	$sito    = trim( (string) getenv( 'LICENZA_SITO' ) );
+	$attiva  = null;
+	foreach ( $licenze as $i => $licenza ) {
+		if ( empty( $licenza['revocata'] ) && mb_strtolower( $licenza['sito'] ) === mb_strtolower( $sito ) ) {
+			$attiva = $i;
+		}
+	}
+	if ( 'elenco' !== $azione && ! preg_match( '/\A[\p{L}\p{N}][\p{L}\p{N} ._-]{1,79}\z/u', $sito ) ) {
+		riserva_errore( 'Scrivi il nome del sito, per esempio esempio.ch (lettere, numeri, spazi, punti e trattini).' );
+	}
+	if ( 'crea' === $azione ) {
+		if ( null !== $attiva ) {
+			riserva_errore( 'Questo sito ha già una licenza attiva. Per sostituirla, revocala e creane una nuova.' );
+		}
+		$segreto   = strtoupper( bin2hex( random_bytes( 16 ) ) );
+		$cifre     = $segreto . strtoupper( substr( hash( 'sha256', "acme-licenza-v1/$segreto" ), 0, 4 ) );
+		$codice    = 'ACME-' . implode( '-', str_split( $cifre, 6 ) );
+		$licenze[] = array( 'sito' => $sito, 'codice' => $codice, 'creata' => gmdate( 'Y-m-d' ) );
+		$testo     = "## Licenza per $sito\n\n```\n$codice\n```\n\nNel sito: **Impostazioni > Licenza ACME**, incolla il codice e salva. Vale per tutti i prodotti ACME.\n";
+	} elseif ( 'revoca' === $azione ) {
+		if ( null === $attiva ) {
+			riserva_errore( 'Nessuna licenza attiva con questo nome. Usa Elenco per vedere i nomi.' );
+		}
+		unset( $licenze[ $attiva ]['codice'] );
+		$licenze[ $attiva ]['revocata'] = gmdate( 'Y-m-d' );
+		$testo                          = "## Licenza di $sito revocata\n\nIl sito continua a funzionare, ma non riceve più aggiornamenti. Gli altri siti non cambiano.\n";
+	} elseif ( 'elenco' === $azione ) {
+		$testo = "## Licenze\n\n| Sito | Creata | Stato |\n|---|---|---|\n";
+		foreach ( $licenze as $licenza ) {
+			$testo .= "| {$licenza['sito']} | {$licenza['creata']} | " . ( empty( $licenza['revocata'] ) ? 'attiva' : "revocata il {$licenza['revocata']}" ) . " |\n";
+		}
+		$testo .= $licenze ? '' : "\nNessuna licenza.\n";
+	} else {
+		riserva_errore( 'Azione sconosciuta.' );
+	}
+	$maestre = riserva_maestre( 'acme-registro-licenze-v1' );
+	riserva_scrivi( $file, riserva_cifra( riserva_json( array_values( $licenze ) ), end( $maestre ) ) );
+	riserva_scrivi( $riepilogo, $testo );
+} elseif ( 'canale' === $comando && ( 4 === $argc || 5 === $argc ) ) {
+	list( , , $file, $p ) = $argv;
+	$licenze = riserva_registro( $file );
+	$vecchio = riserva_canale( $p );
+	$canale  = $vecchio && 'nuovo' !== ( $argv[4] ?? '' ) ? $vecchio : random_bytes( 32 );
+	foreach ( $canale === $vecchio ? array() : glob( "$p/*/dati.bin" ) as $dati ) {
+		$testo = ACME_Firma_V1::apri( file_get_contents( $dati ), $vecchio );
+		if ( false === $testo ) {
+			riserva_errore( 'Non riesco ad aprire i dati di un prodotto già pubblicato.' );
+		}
+		riserva_scrivi( $dati, riserva_cifra( $testo, $canale ) );
+	}
+	riserva_buste( $p, $canale, $licenze );
 } else {
-	riserva_errore( 'Uso: riserva.php chiave <slug> <file> | cifra <slug> <zip> <info.json> <uscita> <base>' );
+	riserva_errore( 'Uso: riserva.php pubblica | licenza | canale (vedi inizio del file)' );
 }

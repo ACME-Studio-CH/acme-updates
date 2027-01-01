@@ -10,8 +10,9 @@
  * prodotto o di una versione precedente viene rifiutato. Le chiavi pubbliche le passa ogni
  * prodotto (chiavi-firma.php). Senza chiavi o senza firma valida non si installa nulla.
  *
- * Sul server i file sono cifrati: li apre solo la chiave di lettura che il rilascio mette nello zip
- * (chiave-lettura.php, mai in Git). Senza quel file il prodotto non cerca aggiornamenti.
+ * Sul server i file sono cifrati: li apre solo un sito con una licenza attiva. La licenza è una per sito,
+ * vale per tutti i prodotti e si inserisce in Impostazioni > Licenza ACME (o con la costante ACME_LICENZA).
+ * Senza licenza, o con una licenza revocata, si fermano solo gli aggiornamenti: il prodotto continua a funzionare.
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -65,47 +66,133 @@ if ( ! class_exists( 'ACME_Firma_V1', false ) ) {
 			return false;
 		}
 
-		/** Chiave di lettura aggiunta dal rilascio, o null se lo zip non viene da un rilascio. */
-		public static function lettura( $file ) {
-			$canale = is_file( $file ) ? require $file : null;
-			if ( ! is_array( $canale ) || ! preg_match( '/\A[0-9a-f]{32}\z/', (string) ( $canale['id'] ?? '' ) ) ) {
+		/** Indirizzo dei dati di un prodotto, dal nome neutro della sua cartella sul server. */
+		public static function indirizzo( $canale ) {
+			return 'https://updates.acmestudio.ch/p/' . $canale . '/dati.bin';
+		}
+
+		/**
+		 * Indirizzo segnaposto da dare a WordPress al posto di quello vero. Se il prodotto è spento la verifica
+		 * non è caricata: WordPress prova a scaricare il segnaposto e si ferma, senza installare nulla.
+		 */
+		public static function pacchetto( $tipo, $slug ) {
+			return "acme-firma:$tipo/$slug";
+		}
+
+		/** Codice della licenza di questo sito, vuoto se manca. */
+		public static function licenza() {
+			$codice = defined( 'ACME_LICENZA' ) ? ACME_LICENZA : get_site_option( 'acme_licenza', '' );
+			return is_string( $codice ) ? $codice : '';
+		}
+
+		/** Chiave che apre la busta della licenza, o null se il codice è sbagliato (ha 4 cifre di controllo). */
+		public static function chiave_licenza( $codice ) {
+			$cifre = preg_replace( '/\AACME-|[\s-]/', '', strtoupper( trim( (string) $codice ) ) );
+			if ( ! preg_match( '/\A[0-9A-F]{36}\z/', (string) $cifre ) ) {
 				return null;
 			}
-			$canale['chiave'] = base64_decode( (string) ( $canale['chiave'] ?? '' ), true );
-			return is_string( $canale['chiave'] ) && 32 === strlen( $canale['chiave'] ) ? $canale : null;
+			$segreto = substr( $cifre, 0, 32 );
+			if ( strtoupper( substr( hash( 'sha256', "acme-licenza-v1/$segreto" ), 0, 4 ) ) !== substr( $cifre, 32 ) ) {
+				return null;
+			}
+			return hash_hkdf( 'sha256', hex2bin( $segreto ), 32, 'acme-licenza-busta-v1' );
 		}
 
-		/** Indirizzo dei dati del prodotto, vuoto senza chiave di lettura. */
-		public static function indirizzo( $lettura ) {
-			return $lettura ? 'https://updates.acmestudio.ch/p/' . $lettura['id'] . '/dati.bin' : '';
-		}
-
-		/** Apre un file cifrato del server. False se la chiave è sbagliata o il file è alterato. */
-		public static function apri( $dati, $lettura ) {
-			if ( ! $lettura || ! is_string( $dati ) || strlen( $dati ) < 40 || ! function_exists( 'sodium_crypto_secretbox_open' ) ) {
+		/** Apre un file cifrato. False se la chiave è sbagliata o il file è alterato. */
+		public static function apri( $dati, $chiave ) {
+			if ( ! is_string( $chiave ) || 32 !== strlen( $chiave ) || ! is_string( $dati ) || strlen( $dati ) < 40
+				|| ! function_exists( 'sodium_crypto_secretbox_open' ) ) {
 				return false;
 			}
 			try {
-				return sodium_crypto_secretbox_open( substr( $dati, 24 ), substr( $dati, 0, 24 ), $lettura['chiave'] );
+				return sodium_crypto_secretbox_open( substr( $dati, 24 ), substr( $dati, 0, 24 ), $chiave );
 			} catch ( \Throwable $e ) {
 				return false;
 			}
 		}
 
-		/** Dati dell'aggiornamento dalla risposta del server, o null. La firma non è ancora controllata. */
-		public static function dati( $risposta, $lettura ) {
-			$testo = self::apri( $risposta, $lettura );
+		/** Cerca in chiavi.bin la busta che si apre con questa chiave. Restituisce la chiave del canale o null. */
+		public static function busta( $buste, $chiave ) {
+			$buste = is_string( $buste ) ? $buste : '';
+			for ( $i = 0; $i + 72 <= strlen( $buste ); $i += 72 ) {
+				$canale = self::apri( substr( $buste, $i, 72 ), $chiave );
+				if ( is_string( $canale ) && 32 === strlen( $canale ) ) {
+					return $canale;
+				}
+			}
+			return null;
+		}
+
+		/** Dati dell'aggiornamento dal file cifrato, ripuliti, o null. La firma non è ancora controllata. */
+		public static function dati( $risposta, $canale, $url ) {
+			$testo = self::apri( $risposta, $canale );
 			$info  = false === $testo ? null : json_decode( $testo, true );
-			return is_array( $info ) && ! empty( $info['version'] ) && ! empty( $info['download_url'] ) ? $info : null;
+			if ( ! is_array( $info ) || ! is_string( $info['version'] ?? null ) || ! is_string( $info['download_url'] ?? null ) || ! is_string( $info['chiave'] ?? null ) ) {
+				return null;
+			}
+			// Lo zip sta sempre nella cartella del prodotto, con un nome casuale.
+			$cartella = dirname( $url ) . '/';
+			if ( 0 !== strpos( $info['download_url'], $cartella ) || ! preg_match( '/\A[0-9a-f]{32}\.bin\z/', substr( $info['download_url'], strlen( $cartella ) ) ) ) {
+				return null;
+			}
+			// La firma non copre questi campi e WordPress ne mostra alcuni senza ripulirli.
+			$pulito = array_intersect_key( $info, array_flip( array( 'version', 'download_url', 'sha256', 'signatures', 'chiave' ) ) );
+			foreach ( array( 'requires', 'tested', 'requires_php' ) as $campo ) {
+				$valore           = $info[ $campo ] ?? '';
+				$pulito[ $campo ] = is_string( $valore ) && preg_match( '/\A\d+(\.\d+){0,2}\z/', $valore ) ? $valore : '';
+			}
+			$data                   = $info['last_updated'] ?? '';
+			$pulito['last_updated'] = is_string( $data ) && preg_match( '/\A\d{4}-\d\d-\d\d( \d\d:\d\d:\d\d)?\z/', $data ) ? $data : '';
+			$pulito['homepage']     = is_string( $info['homepage'] ?? null ) ? esc_url_raw( $info['homepage'], array( 'https' ) ) : '';
+			$pulito['sections']     = array();
+			foreach ( is_array( $info['sections'] ?? null ) ? $info['sections'] : array() as $nome => $html ) {
+				if ( is_string( $html ) ) {
+					$pulito['sections'][ sanitize_key( $nome ) ] = wp_kses_post( $html );
+				}
+			}
+			return $pulito;
+		}
+
+		/**
+		 * Legge i dati dell'aggiornamento, non ancora verificati, o null.
+		 * Tiene in memoria il risultato per 12 ore, o per 1 ora se non c'è nulla da leggere.
+		 */
+		public static function leggi( $url, $memoria, $subito = false ) {
+			if ( '' === (string) $url || null === self::chiave_licenza( self::licenza() ) ) {
+				return null;
+			}
+			$info = $subito ? false : get_site_transient( $memoria );
+			if ( ! is_array( $info ) ) {
+				$canale = self::canale( $url );
+				$info   = is_string( $canale ) ? self::dati( self::scarica_testo( $url ), $canale, $url ) : null;
+				$info   = $info ? $info : array();
+				set_site_transient( $memoria, $info, $info ? 12 * HOUR_IN_SECONDS : HOUR_IN_SECONDS );
+			}
+			return $info ? $info : null;
+		}
+
+		/** Chiave del canale aperta con la licenza del sito. Null se la licenza non è attiva, false se il server non risponde. */
+		private static function canale( $url ) {
+			$buste = self::scarica_testo( dirname( $url, 2 ) . '/chiavi.bin' );
+			if ( null === $buste ) {
+				return false;
+			}
+			$canale = self::busta( $buste, self::chiave_licenza( self::licenza() ) );
+			set_site_transient( 'acme_licenza_stato', $canale ? 'attiva' : 'non_attiva', DAY_IN_SECONDS );
+			return $canale;
+		}
+
+		private static function scarica_testo( $url ) {
+			$risposta = wp_remote_get( $url, array( 'timeout' => 8, 'limit_response_size' => 2 * MB_IN_BYTES ) );
+			return is_wp_error( $risposta ) || 200 !== (int) wp_remote_retrieve_response_code( $risposta ) ? null : wp_remote_retrieve_body( $risposta );
 		}
 
 		/**
 		 * Collega la verifica a WordPress.
 		 *
 		 * @param array $p tipo (plugin|theme), nome, slug, id (file del plugin o cartella del tema), versione
-		 *                 installata, chiavi pubbliche, lettura (chiave di lettura o null),
-		 *                 url (funzione: indirizzo dei dati), leggi (funzione: dati non verificati;
-		 *                 true per rileggerli dal server).
+		 *                 installata, chiavi pubbliche, memoria (nome del transient dei dati),
+		 *                 leggi (funzione: dati non verificati; true per rileggerli dal server).
 		 */
 		public static function proteggi( array $p ) {
 			// Priorità alta: la verifica decide per ultima.
@@ -123,6 +210,12 @@ if ( ! class_exists( 'ACME_Firma_V1', false ) ) {
 					self::avviso( $p );
 				}
 			);
+			$svuota = function () use ( $p ) {
+				delete_site_transient( $p['memoria'] );
+			};
+			add_action( 'upgrader_process_complete', $svuota );
+			add_action( 'acme_licenza_cambiata', $svuota );
+			self::pagina_licenza();
 		}
 
 		/**
@@ -131,8 +224,7 @@ if ( ! class_exists( 'ACME_Firma_V1', false ) ) {
 		 */
 		public static function scarica( array $p, $risposta, $pacchetto, array $extra ) {
 			$nostro = isset( $extra[ $p['tipo'] ] ) && $p['id'] === $extra[ $p['tipo'] ];
-			$url    = (string) call_user_func( $p['url'] );
-			if ( ! $nostro && ( '' === $url || 0 !== stripos( (string) $pacchetto, dirname( $url ) . '/' ) ) ) {
+			if ( ! $nostro && self::pacchetto( $p['tipo'], $p['slug'] ) !== $pacchetto ) {
 				return $risposta;
 			}
 			if ( is_wp_error( $risposta ) ) {
@@ -140,7 +232,7 @@ if ( ! class_exists( 'ACME_Firma_V1', false ) ) {
 			}
 			$info = call_user_func( $p['leggi'], true );
 			if ( ! is_array( $info ) || ! $info ) {
-				return new WP_Error( 'acme_firma', $p['nome'] . ': il server degli aggiornamenti non risponde, non è possibile controllare la firma. Riprova più tardi.' );
+				return new WP_Error( 'acme_firma', $p['nome'] . ': aggiornamento non disponibile. Il server non risponde oppure la licenza di questo sito non è attiva: controlla in Impostazioni > Licenza ACME.' );
 			}
 			if ( ! self::valida( $info, $p['tipo'], $p['slug'], $p['chiavi'] ) ) {
 				return new WP_Error( 'acme_firma', $p['nome'] . ': aggiornamento rifiutato, la firma manca o non è valida. Non è stato installato nulla.' );
@@ -152,7 +244,7 @@ if ( ! class_exists( 'ACME_Firma_V1', false ) ) {
 			if ( is_wp_error( $file ) ) {
 				return $file;
 			}
-			$zip    = self::apri( file_get_contents( $file ), $p['lettura'] );
+			$zip    = self::apri( file_get_contents( $file ), base64_decode( (string) ( $info['chiave'] ?? '' ), true ) );
 			$sha256 = is_string( $zip ) && strlen( $zip ) === file_put_contents( $file, $zip ) ? hash_file( 'sha256', $file ) : false;
 			if ( ! is_string( $sha256 ) || ! hash_equals( $info['sha256'], $sha256 ) ) {
 				wp_delete_file( $file );
@@ -174,6 +266,118 @@ if ( ! class_exists( 'ACME_Firma_V1', false ) ) {
 				return;
 			}
 			echo '<div class="notice notice-error"><p><strong>' . esc_html( $p['nome'] ) . ':</strong> sul server c\'è un aggiornamento senza firma valida e non viene installato. Non caricarlo a mano: avvisa ACME Studio.</p></div>';
+		}
+
+		/* ---------- Licenza del sito ---------- */
+
+		/** Pagina unica per tutti i prodotti ACME: la registra il primo che si carica. */
+		private static function pagina_licenza() {
+			if ( has_filter( 'acme_licenza_pagina' ) ) {
+				return;
+			}
+			add_filter( 'acme_licenza_pagina', '__return_true' );
+			add_action(
+				is_multisite() ? 'network_admin_menu' : 'admin_menu',
+				function () {
+					add_submenu_page( is_multisite() ? 'settings.php' : 'options-general.php', 'Licenza ACME', 'Licenza ACME', self::permesso(), 'acme-licenza', array( __CLASS__, 'mostra_licenza' ) );
+				}
+			);
+			add_action( 'admin_post_acme_licenza', array( __CLASS__, 'salva_licenza' ) );
+			add_action( 'admin_notices', array( __CLASS__, 'avviso_licenza' ) );
+			add_action( 'network_admin_notices', array( __CLASS__, 'avviso_licenza' ) );
+		}
+
+		private static function permesso() {
+			return is_multisite() ? 'manage_network_options' : 'manage_options';
+		}
+
+		private static function indirizzo_pagina( $esito = '' ) {
+			$url = is_multisite() ? network_admin_url( 'settings.php?page=acme-licenza' ) : admin_url( 'options-general.php?page=acme-licenza' );
+			return '' === $esito ? $url : add_query_arg( 'esito', $esito, $url );
+		}
+
+		public static function salva_licenza() {
+			if ( ! current_user_can( self::permesso() ) ) {
+				wp_die( 'Non hai il permesso di cambiare la licenza.', '', array( 'response' => 403 ) );
+			}
+			check_admin_referer( 'acme_licenza' );
+			$codice = isset( $_POST['licenza'] ) && is_string( $_POST['licenza'] ) ? sanitize_text_field( wp_unslash( $_POST['licenza'] ) ) : '';
+			if ( isset( $_POST['togli'] ) ) {
+				delete_site_option( 'acme_licenza' );
+				$esito = 'tolta';
+			} elseif ( null === self::chiave_licenza( $codice ) ) {
+				wp_safe_redirect( self::indirizzo_pagina( 'errata' ) );
+				exit;
+			} else {
+				update_site_option( 'acme_licenza', strtoupper( $codice ) );
+				$esito = 'salvata';
+			}
+			// Il prossimo controllo riparte da zero con la licenza nuova.
+			do_action( 'acme_licenza_cambiata' );
+			foreach ( array( 'acme_licenza_stato', 'update_plugins', 'update_themes' ) as $nome ) {
+				delete_site_transient( $nome );
+			}
+			wp_safe_redirect( self::indirizzo_pagina( $esito ) );
+			exit;
+		}
+
+		public static function mostra_licenza() {
+			$codice = self::licenza();
+			$fissa  = defined( 'ACME_LICENZA' );
+			$valida = null !== self::chiave_licenza( $codice );
+			if ( '' === $codice ) {
+				$stato = 'Nessuna licenza inserita. I prodotti ACME funzionano, ma non ricevono aggiornamenti.';
+			} elseif ( ! $valida ) {
+				$stato = 'Il codice in wp-config.php non è corretto. I prodotti ACME funzionano, ma non ricevono aggiornamenti.';
+			} else {
+				$canale = self::canale( self::indirizzo( '0' ) );
+				$stato  = is_string( $canale ) ? 'Licenza attiva: il sito riceve gli aggiornamenti.'
+					: ( null === $canale ? 'Licenza non attiva. I prodotti ACME funzionano, ma non ricevono aggiornamenti. Contatta ACME Studio.'
+						: 'Il server degli aggiornamenti non risponde: lo stato della licenza non è verificabile adesso. Riprova più tardi.' );
+			}
+			$esiti = array(
+				'salvata' => array( 'success', 'Licenza salvata.' ),
+				'tolta'   => array( 'success', 'Licenza tolta da questo sito.' ),
+				'errata'  => array( 'error', 'Il codice non è corretto e non è stato salvato. Copialo di nuovo per intero, compreso ACME all\'inizio.' ),
+			);
+			$esito = isset( $_GET['esito'] ) && is_string( $_GET['esito'] ) ? sanitize_key( $_GET['esito'] ) : '';
+			echo '<div class="wrap"><h1>Licenza ACME</h1>';
+			if ( isset( $esiti[ $esito ] ) ) {
+				echo '<div class="notice notice-' . esc_attr( $esiti[ $esito ][0] ) . '" role="status"><p>' . esc_html( $esiti[ $esito ][1] ) . '</p></div>';
+			}
+			echo '<p>Una sola licenza per sito, valida per tutti i plugin e il tema ACME. Serve solo a ricevere gli aggiornamenti.</p>';
+			echo '<p><strong>Stato:</strong> ' . esc_html( $stato ) . '</p>';
+			if ( $fissa ) {
+				echo '<p>La licenza è impostata in <code>wp-config.php</code> con la costante <code>ACME_LICENZA</code> e si cambia lì.</p></div>';
+				return;
+			}
+			echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '"><input type="hidden" name="action" value="acme_licenza">';
+			wp_nonce_field( 'acme_licenza' );
+			echo '<table class="form-table" role="presentation"><tr><th scope="row"><label for="acme-licenza">Codice della licenza</label></th><td>';
+			echo '<input type="text" class="regular-text code" id="acme-licenza" name="licenza" autocomplete="off" spellcheck="false" aria-describedby="acme-licenza-aiuto" placeholder="ACME-">';
+			echo '<p class="description" id="acme-licenza-aiuto">' . ( '' === $codice ? 'Te lo dà ACME Studio.' : 'Licenza salvata: finisce con <code>' . esc_html( substr( $codice, -4 ) ) . '</code>. Inserisci un codice solo per sostituirla.' ) . '</p></td></tr></table><p>';
+			submit_button( 'Salva licenza', 'primary', 'salva', false );
+			if ( '' !== $codice ) {
+				echo ' ';
+				submit_button( 'Togli licenza', 'secondary', 'togli', false );
+			}
+			echo '</p></form></div>';
+		}
+
+		/** Avviso in Plugin, Temi e Aggiornamenti se la licenza manca o non è più attiva. */
+		public static function avviso_licenza() {
+			$schermo = function_exists( 'get_current_screen' ) ? get_current_screen() : null;
+			if ( ! $schermo || ! in_array( preg_replace( '/-network\z/', '', $schermo->base ), array( 'plugins', 'themes', 'update-core' ), true ) || ! current_user_can( self::permesso() ) ) {
+				return;
+			}
+			if ( null === self::chiave_licenza( self::licenza() ) ) {
+				$testo = 'i plugin e il tema ACME non ricevono aggiornamenti perché manca la licenza di questo sito.';
+			} elseif ( 'non_attiva' === get_site_transient( 'acme_licenza_stato' ) ) {
+				$testo = 'i plugin e il tema ACME non ricevono aggiornamenti perché la licenza di questo sito non è attiva.';
+			} else {
+				return;
+			}
+			echo '<div class="notice notice-warning"><p><strong>Licenza ACME:</strong> ' . esc_html( $testo ) . ' <a href="' . esc_url( self::indirizzo_pagina() ) . '">Apri Licenza ACME</a></p></div>';
 		}
 	}
 }

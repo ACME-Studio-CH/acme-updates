@@ -15,7 +15,7 @@ La chiave privata non va mai in chat, email, commit, file del progetto o issue.
 
 ## A ogni rilascio
 
-È automatico. Il tag `vX.Y.Z` avvia la GitHub Action del prodotto, che crea lo zip, lo firma, lo cifra, controlla la firma con la chiave pubblica che va sui siti e pubblica. Se il secret manca o non corrisponde, il rilascio si ferma prima di pubblicare.
+È automatico. Il tag `vX.Y.Z` avvia la GitHub Action del prodotto, che crea lo zip, lo firma, controlla la firma con la chiave pubblica che va sui siti, lo cifra e lo pubblica. Se il secret manca o non corrisponde, il rilascio si ferma prima di pubblicare.
 
 I siti con una versione precedente alla firma vanno aggiornati una volta a mano con lo zip: la versione vecchia non controlla nulla.
 
@@ -29,24 +29,34 @@ Prima di proporre l'aggiornamento, e di nuovo prima di aprire lo zip scaricato:
 
 Se qualcosa non torna non installa nulla e mostra un avviso. Lo zip caricato a mano dalla bacheca non passa da questo controllo.
 
-## Download riservati
+## Licenze
 
-Il server è pubblico, quindi i file sono cifrati (XSalsa20-Poly1305) e hanno nomi neutri. La chiave di lettura è diversa per ogni prodotto e si ricava da `UPDATES_SIGNING_KEY` (HKDF): non serve un altro secret, e da quella di lettura non si risale a quella di firma. Il rilascio la mette nello zip (`chiave-lettura.php`), mai in Git.
+Il server è pubblico, quindi i file sono cifrati (XSalsa20-Poly1305) e hanno nomi casuali. Li apre solo un sito con una **licenza attiva**: una per sito, valida per tutti i prodotti, inserita una volta in Impostazioni > Licenza ACME.
 
-- Il primo zip va preso dalla release su GitHub e installato a mano. Uno zip fatto sul proprio computer non si aggiorna da solo.
-- Le repo dei prodotti devono restare **private**: lo zip della release contiene la chiave di lettura.
-- Chi ha accesso ai file di un sito può ricavare la chiave e leggere le versioni successive di quel prodotto. Non può pubblicarne.
-- Non si può escludere un solo sito. Per farlo: togliere il prodotto da quel sito, oppure chiave nuova **senza** doppia riga nel secret e zip a mano sugli altri siti.
+- `chiavi.bin` contiene una busta per ogni licenza attiva, in ordine casuale e con riempitivi: non si vede quante sono né di chi.
+- Revocare cambia la chiave del canale e toglie la busta di quel sito. Gli altri continuano senza fare nulla.
+- Licenza assente, revocata o server fermo: si fermano solo gli aggiornamenti, mai il prodotto o il sito.
+- L'elenco con i nomi è cifrato e sta solo in una repo privata, nel ramo `licenze`. Da lì si creano e revocano le licenze (Action **Licenze**).
+- Nelle richieste al server non c'è la licenza né il nome del sito.
+
+Limiti:
+
+- Un sito revocato tiene la versione che ha già, e chi ha accesso ai suoi file può averne una copia. Perde i rilasci successivi.
+- Il codice non è legato al dominio: copiato su un altro sito, funziona finché non si revoca. Senza un server nostro l'uso doppio non si vede.
+- Un sito revocato può restare senza il correttivo di un difetto di sicurezza: se è di un cliente, avvisalo prima.
+
+**Dati personali:** come nome usa il dominio, non una persona. Il registro è comunque cifrato (art. 8 nLPD, art. 3 OPDa).
 
 ## Cambiare chiave
 
 1. Crea la nuova chiave. Nei prodotti metti **tutte e due** le chiavi pubbliche in `chiavi-firma.php`.
 2. Nei secret metti **due righe**: la chiave vecchia e la nuova. Ogni rilascio avrà due firme, quindi lo accettano sia i siti fermi alla chiave vecchia sia quelli già passati.
-3. Quando tutti i siti hanno una versione con la chiave nuova, togli la vecchia dal secret e da `chiavi-firma.php`, e cancella da `p/` le cartelle che non si aggiornano più.
+3. Lancia la Action **Licenze** con **Rinnova**: registro e buste passano alla chiave nuova. Le licenze dei siti restano valide.
+4. Quando tutti i siti hanno una versione con la chiave nuova, togli la vecchia dal secret e da `chiavi-firma.php` e lancia di nuovo **Rinnova**.
 
-L'ordine delle righe conta: la nuova va per ultima, perché è quella che entra negli zip.
+L'ordine delle righe conta: la nuova va per ultima.
 
-**Chiave rubata:** sostituiscila subito nei secret e in `chiavi-firma.php` solo con la nuova, e aggiorna i siti **a mano** con lo zip. Finché un sito ha la chiave vecchia, si fida di chi l'ha rubata: con l'accesso al server potrebbe proporgli un pacchetto.
+**Chiave rubata:** prima fai i passi 2 e 3, poi sostituiscila nei secret e in `chiavi-firma.php` solo con la nuova, e aggiorna i siti **a mano** con lo zip. Finché un sito ha la chiave vecchia, si fida di chi l'ha rubata: con l'accesso al server potrebbe proporgli un pacchetto.
 
 **Chiave persa:** i siti rifiutano gli aggiornamenti firmati con una chiave nuova. Servono lo zip a mano e una chiave nuova.
 
@@ -62,7 +72,7 @@ L'ordine delle righe conta: la nuova va per ultima, perché è quella che entra 
 | `class-acme-firma.php` | verifica sul sito, identico in tutti i prodotti (`includes/` o `inc/`) |
 | `chiavi-firma.php` | elenco delle chiavi pubbliche, uguale in tutti i prodotti |
 | `firma.php` | firma durante il rilascio (`bin/firma.php`) |
-| `riserva.php` | crea la chiave di lettura e cifra i file (`bin/riserva.php`) |
+| `riserva.php` | cifra i file, crea e revoca le licenze (`bin/riserva.php`) |
 | `test-firma.php` | test (`tests/firma.php`) |
 | `genera-chiave.html` | crea la coppia di chiavi nel browser, senza connessioni |
 

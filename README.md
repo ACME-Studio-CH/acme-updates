@@ -2,7 +2,7 @@
 
 Server statico degli aggiornamenti dei plugin WordPress di ACME Studio, pubblicato con GitHub Pages su **https://updates.acmestudio.ch**.
 
-I pacchetti sono in `p/`, cifrati e con nomi neutri. Li apre solo un sito che ha già il prodotto installato.
+I pacchetti sono in `p/`, cifrati e con nomi neutri. Li apre solo un sito con una licenza attiva.
 
 **Non modificare a mano**: i file arrivano dalla GitHub Action di rilascio di ogni plugin (tag `vX.Y.Z`), che usa il secret `UPDATES_DEPLOY_TOKEN` con permesso di scrittura solo su questa repo.
 
