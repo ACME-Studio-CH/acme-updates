@@ -13,6 +13,10 @@ Ogni cartella contiene `info.json` (letto dai siti ogni 12 ore) e gli ultimi 5 z
 
 La repo è pubblica perché GitHub Pages lo richiede sul piano gratuito: contiene solo i pacchetti dei plugin, nessuna credenziale.
 
+## Firma
+
+Ogni pacchetto è firmato e i siti rifiutano quelli senza firma valida. Chiavi, rilasci e cambio di chiave: [firma/README.md](firma/README.md).
+
 ## Configurazione
 
 - Settings > Pages: Deploy from a branch, `main`, `/ (root)`, custom domain `updates.acmestudio.ch`, Enforce HTTPS.
