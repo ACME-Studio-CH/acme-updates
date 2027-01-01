@@ -21,9 +21,15 @@ function wp_delete_file( $f ) {
 }
 function download_url( $url, $timeout = 300 ) {
 	$f = tempnam( sys_get_temp_dir(), 'acme' );
-	file_put_contents( $f, $GLOBALS['t_server'][ $url ] ?? '' );
+	file_put_contents( $f, t_cifra( $GLOBALS['t_server'][ $url ] ?? '' ) );
 	$GLOBALS['t_scaricati'][] = $f;
 	return $f;
+}
+
+$t_lettura = array( 'id' => str_repeat( '0', 32 ), 'chiave' => str_repeat( 'k', 32 ) );
+function t_cifra( $testo ) {
+	$nonce = random_bytes( 24 );
+	return $nonce . sodium_crypto_secretbox( $testo, $nonce, $GLOBALS['t_cifra_con'] ?? $GLOBALS['t_lettura']['chiave'] );
 }
 
 $radice = dirname( __DIR__ );
@@ -99,6 +105,7 @@ $prova = function ( $info, $zip, $extra = array( 'plugin' => 'prova/prova.php' )
 		'id'       => 'prova/prova.php',
 		'versione' => '1.1.0',
 		'chiavi'   => array( $pub( $vecchia ) ),
+		'lettura'  => $GLOBALS['t_lettura'],
 		'url'      => function () {
 			return 'https://u.test/prova/info.json';
 		},
@@ -127,6 +134,19 @@ t_firma( 'controlla dall\'indirizzo anche senza nome del plugin', 'acme_firma' =
 t_firma( 'non tocca gli altri plugin', false === $prova( null, 'zip', array( 'plugin' => 'altro/altro.php' ), 'https://downloads.wordpress.org/altro.zip' ) );
 t_firma( 'non tocca lo zip caricato a mano', false === $prova( null, 'zip', array( 'type' => 'plugin' ), '/tmp/caricato.zip' ) );
 
+$t_cifra_con = str_repeat( 'x', 32 );
+t_firma( 'rifiuta uno zip cifrato con un\'altra chiave', 'acme_firma_zip' === $codice( $prova( $buono, 'zip' ) ) );
+$t_cifra_con = null;
+
+/* Canale riservato */
+$dati = json_encode( $buono );
+t_firma( 'legge i dati cifrati', $buono === ACME_Firma_V1::dati( t_cifra( $dati ), $t_lettura ) );
+t_firma( 'non legge dati in chiaro', null === ACME_Firma_V1::dati( $dati, $t_lettura ) );
+t_firma( 'non legge senza chiave', null === ACME_Firma_V1::dati( t_cifra( $dati ), null ) );
+t_firma( 'non legge con un\'altra chiave', null === ACME_Firma_V1::dati( t_cifra( $dati ), array( 'chiave' => str_repeat( 'z', 32 ) ) ) );
+t_firma( 'senza file della chiave nessun indirizzo', null === ACME_Firma_V1::lettura( __DIR__ . '/manca.php' ) && '' === ACME_Firma_V1::indirizzo( null ) );
+t_firma( 'chiave di lettura mai in Git', ! is_file( dirname( $chiavi_f ) . '/chiave-lettura.php' ) );
+
 /* Chiavi pubblicate: solo chiavi valide */
 foreach ( require $chiavi_f as $c ) {
 	t_firma( 'chiave pubblica in chiavi-firma.php', 32 === strlen( (string) base64_decode( $c, true ) ) );
@@ -154,6 +174,34 @@ $r = $firma( base64_encode( $nuova ) );
 t_firma( 'programma: chiave diversa da quella pubblica', 1 === $r[0] && ! isset( $r[2]['signatures'] ) );
 t_firma( 'programma: senza chiave', 1 === $firma( '' )[0] );
 t_firma( 'programma: chiave malformata', 1 === $firma( 'abc' )[0] );
+
+/* Programma che cifra: due righe nel secret, due cartelle; lo zip riceve la chiave più nuova */
+$riserva = dirname( $firma_f ) . '/riserva.php';
+$r       = $firma( base64_encode( $vecchia ) . "\n" . base64_encode( $nuova ) );
+putenv( 'UPDATES_SIGNING_KEY=' . base64_encode( $vecchia ) . "\n" . base64_encode( $nuova ) );
+$esegui = function ( $argomenti ) use ( $riserva ) {
+	exec( implode( ' ', array_map( 'escapeshellarg', array_merge( array( PHP_BINARY, $riserva ), $argomenti ) ) ) . ' 2>&1', $righe, $esito );
+	return $esito;
+};
+t_firma( 'riserva: crea la chiave', 0 === $esegui( array( 'chiave', 'prova', "$dir/chiave.php" ) ) );
+t_firma( 'riserva: cifra', 0 === $esegui( array( 'cifra', 'prova', "$dir/p.zip", "$dir/info.json", "$dir/p", 'https://u.test/p' ) ) );
+$letta    = ACME_Firma_V1::lettura( "$dir/chiave.php" );
+$cartelle = glob( "$dir/p/*" );
+t_firma( 'riserva: una cartella per chiave', 2 === count( $cartelle ) && is_dir( "$dir/p/{$letta['id']}" ) );
+$info = ACME_Firma_V1::dati( file_get_contents( "$dir/p/{$letta['id']}/dati.bin" ), $letta );
+t_firma( 'riserva: dati leggibili e firmati', $ok( $info ) );
+t_firma( 'riserva: zip leggibile', 'zip' === ACME_Firma_V1::apri( file_get_contents( "$dir/p/" . substr( $info['download_url'], strlen( 'https://u.test/p/' ) ) ), $letta ) );
+$esegui( array( 'chiave', 'altro', "$dir/altra.php" ) );
+t_firma( 'riserva: la chiave di un altro prodotto non apre', null === ACME_Firma_V1::dati( file_get_contents( "$dir/p/{$letta['id']}/dati.bin" ), ACME_Firma_V1::lettura( "$dir/altra.php" ) ) );
+file_put_contents( "$dir/p.zip", 'altro' );
+t_firma( 'riserva: rifiuta uno zip non firmato', 1 === $esegui( array( 'cifra', 'prova', "$dir/p.zip", "$dir/info.json", "$dir/p", 'https://u.test/p' ) ) );
+putenv( 'UPDATES_SIGNING_KEY' );
+t_firma( 'riserva: senza secret si ferma', 1 === $esegui( array( 'chiave', 'prova', "$dir/chiave2.php" ) ) );
+foreach ( $cartelle as $c ) {
+	array_map( 'unlink', glob( "$c/*" ) );
+	rmdir( $c );
+}
+rmdir( "$dir/p" );
 array_map( 'unlink', glob( "$dir/*" ) );
 rmdir( $dir );
 

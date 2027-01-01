@@ -9,6 +9,9 @@
  * La firma copre tipo, slug, versione e SHA-256 dello zip: un pacchetto alterato, di un altro
  * prodotto o di una versione precedente viene rifiutato. Le chiavi pubbliche le passa ogni
  * prodotto (chiavi-firma.php). Senza chiavi o senza firma valida non si installa nulla.
+ *
+ * Sul server i file sono cifrati: li apre solo la chiave di lettura che il rilascio mette nello zip
+ * (chiave-lettura.php, mai in Git). Senza quel file il prodotto non cerca aggiornamenti.
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -62,12 +65,47 @@ if ( ! class_exists( 'ACME_Firma_V1', false ) ) {
 			return false;
 		}
 
+		/** Chiave di lettura aggiunta dal rilascio, o null se lo zip non viene da un rilascio. */
+		public static function lettura( $file ) {
+			$canale = is_file( $file ) ? require $file : null;
+			if ( ! is_array( $canale ) || ! preg_match( '/\A[0-9a-f]{32}\z/', (string) ( $canale['id'] ?? '' ) ) ) {
+				return null;
+			}
+			$canale['chiave'] = base64_decode( (string) ( $canale['chiave'] ?? '' ), true );
+			return is_string( $canale['chiave'] ) && 32 === strlen( $canale['chiave'] ) ? $canale : null;
+		}
+
+		/** Indirizzo dei dati del prodotto, vuoto senza chiave di lettura. */
+		public static function indirizzo( $lettura ) {
+			return $lettura ? 'https://updates.acmestudio.ch/p/' . $lettura['id'] . '/dati.bin' : '';
+		}
+
+		/** Apre un file cifrato del server. False se la chiave è sbagliata o il file è alterato. */
+		public static function apri( $dati, $lettura ) {
+			if ( ! $lettura || ! is_string( $dati ) || strlen( $dati ) < 40 || ! function_exists( 'sodium_crypto_secretbox_open' ) ) {
+				return false;
+			}
+			try {
+				return sodium_crypto_secretbox_open( substr( $dati, 24 ), substr( $dati, 0, 24 ), $lettura['chiave'] );
+			} catch ( \Throwable $e ) {
+				return false;
+			}
+		}
+
+		/** Dati dell'aggiornamento dalla risposta del server, o null. La firma non è ancora controllata. */
+		public static function dati( $risposta, $lettura ) {
+			$testo = self::apri( $risposta, $lettura );
+			$info  = false === $testo ? null : json_decode( $testo, true );
+			return is_array( $info ) && ! empty( $info['version'] ) && ! empty( $info['download_url'] ) ? $info : null;
+		}
+
 		/**
 		 * Collega la verifica a WordPress.
 		 *
 		 * @param array $p tipo (plugin|theme), nome, slug, id (file del plugin o cartella del tema), versione
-		 *                 installata, chiavi pubbliche, url (funzione: indirizzo di info.json),
-		 *                 leggi (funzione: info.json non verificato; true per rileggerlo dal server).
+		 *                 installata, chiavi pubbliche, lettura (chiave di lettura o null),
+		 *                 url (funzione: indirizzo dei dati), leggi (funzione: dati non verificati;
+		 *                 true per rileggerli dal server).
 		 */
 		public static function proteggi( array $p ) {
 			// Priorità alta: la verifica decide per ultima.
@@ -93,8 +131,8 @@ if ( ! class_exists( 'ACME_Firma_V1', false ) ) {
 		 */
 		public static function scarica( array $p, $risposta, $pacchetto, array $extra ) {
 			$nostro = isset( $extra[ $p['tipo'] ] ) && $p['id'] === $extra[ $p['tipo'] ];
-			$base   = dirname( (string) call_user_func( $p['url'] ) ) . '/';
-			if ( ! $nostro && 0 !== stripos( (string) $pacchetto, $base ) ) {
+			$url    = (string) call_user_func( $p['url'] );
+			if ( ! $nostro && ( '' === $url || 0 !== stripos( (string) $pacchetto, dirname( $url ) . '/' ) ) ) {
 				return $risposta;
 			}
 			if ( is_wp_error( $risposta ) ) {
@@ -114,7 +152,8 @@ if ( ! class_exists( 'ACME_Firma_V1', false ) ) {
 			if ( is_wp_error( $file ) ) {
 				return $file;
 			}
-			$sha256 = hash_file( 'sha256', $file );
+			$zip    = self::apri( file_get_contents( $file ), $p['lettura'] );
+			$sha256 = is_string( $zip ) && strlen( $zip ) === file_put_contents( $file, $zip ) ? hash_file( 'sha256', $file ) : false;
 			if ( ! is_string( $sha256 ) || ! hash_equals( $info['sha256'], $sha256 ) ) {
 				wp_delete_file( $file );
 				return new WP_Error( 'acme_firma_zip', $p['nome'] . ': aggiornamento rifiutato, il file scaricato non è quello firmato. Non è stato installato nulla.' );
